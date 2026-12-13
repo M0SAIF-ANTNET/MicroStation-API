@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cadai"
+version = "0.2.0"
+description = "Offline prompt-to-CAD pipeline: engineers describe a drawing, a validated spec is drawn in MicroStation V8i (or another backend) and returned as a DGN."
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+cadai = "cadai.cli:main"
+
+[tool.setuptools]
+packages = ["cadai", "cadai.planner", "cadai.retrieval", "cadai.backends", "cadai.api"]

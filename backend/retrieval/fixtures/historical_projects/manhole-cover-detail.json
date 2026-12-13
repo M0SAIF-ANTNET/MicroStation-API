@@ -1,0 +1,17 @@
+{
+  "id": "hist-2023-manhole-cover-detail",
+  "title": "Manhole cover detail, 600 mm clear opening (synthetic sample)",
+  "prompt": "ارسم تفصيلة غطاء بلاعة 600 مم مربع بخطوط سماكة عادية",
+  "tags": ["drainage", "detail", "mm"],
+  "outcome": "approved",
+  "spec": {
+    "units": "mm",
+    "operations": [
+      {"op": "rectangle", "x": 0, "y": 0, "width": 600, "height": 600, "layer": "STRUCTURE"},
+      {"op": "circle", "cx": 300, "cy": 300, "radius": 250, "layer": "STRUCTURE"},
+      {"op": "line", "x1": 0, "y1": 300, "x2": 600, "y2": 300, "layer": "CENTERLINE"},
+      {"op": "line", "x1": 300, "y1": 0, "x2": 300, "y2": 600, "layer": "CENTERLINE"},
+      {"op": "text", "x": 20, "y": 640, "value": "600x600 COVER", "height": 25, "layer": "ANNOTATION"}
+    ]
+  }
+}

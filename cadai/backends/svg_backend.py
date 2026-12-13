@@ -1,0 +1,86 @@
+"""SVG renderer: a dependency-free preview of exactly what the CAD backend draws.
+
+Every job writes one of these, whatever backend drew it, so an engineer can see
+the drawing in the web UI and in a browser before opening MicroStation.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+from ..geometry import bbox
+from .base import ALL_KINDS, Artifact, BackendError, RenderContext
+
+NAME = "svg"
+PALETTE = {
+    "0": "#1f2933", "STRUCTURE": "#1f2933", "BOUNDARY": "#0b5fff", "SETBACK": "#7b61ff",
+    "EQUIPMENT": "#c2410c", "PIPING": "#0f766e", "ROOM": "#1f2933", "CENTERLINE": "#b91c1c",
+    "ANNOTATION": "#111827",
+}
+
+
+def _colour(layer: str) -> str:
+    return PALETTE.get(str(layer).upper(), "#1f2933")
+
+
+def render_svg(primitives: list[dict], *, title: str = "drawing", units: str = "unitless") -> str:
+    box = bbox(primitives)
+    if box is None:
+        raise BackendError("there is no geometry to preview")
+    min_x, min_y, max_x, max_y = box
+    span = max(max_x - min_x, max_y - min_y, 1e-6)
+    pad = span * 0.06
+    stroke = max(span / 600.0, 1e-6)
+    width = (max_x - min_x) + 2 * pad
+    height = (max_y - min_y) + 2 * pad
+    parts = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{min_x - pad:.6f} {-max_y - pad:.6f} {width:.6f} {height:.6f}" '
+        f'width="900" height="{max(120, int(900 * height / max(width, 1e-6)))}" role="img">',
+        f"<title>{escape(title)}</title>",
+        '<rect x="{:.6f}" y="{:.6f}" width="{:.6f}" height="{:.6f}" fill="#ffffff"/>'.format(
+            min_x - pad, -max_y - pad, width, height),
+    ]
+    for prim in primitives:
+        kind = prim["kind"]
+        colour = _colour(prim.get("layer", "0"))
+        if kind == "line":
+            parts.append(
+                f'<line x1="{prim["x1"]:.6f}" y1="{-prim["y1"]:.6f}" x2="{prim["x2"]:.6f}" y2="{-prim["y2"]:.6f}" '
+                f'stroke="{colour}" stroke-width="{stroke:.6f}" stroke-linecap="round"/>'
+            )
+        elif kind == "circle":
+            parts.append(
+                f'<circle cx="{prim["cx"]:.6f}" cy="{-prim["cy"]:.6f}" r="{prim["radius"]:.6f}" fill="none" '
+                f'stroke="{colour}" stroke-width="{stroke:.6f}"/>'
+            )
+        elif kind == "polyline":
+            points = " ".join(f"{x:.6f},{-y:.6f}" for x, y in prim["points"])
+            tag = "polygon" if prim.get("closed") else "polyline"
+            parts.append(f'<{tag} points="{points}" fill="none" stroke="{colour}" stroke-width="{stroke:.6f}"/>')
+        elif kind == "text":
+            rotation = prim.get("rotation", 0) or 0
+            transform = f' transform="rotate({-rotation:.6f} {prim["x"]:.6f} {-prim["y"]:.6f})"' if rotation else ""
+            parts.append(
+                f'<text x="{prim["x"]:.6f}" y="{-prim["y"]:.6f}" font-size="{prim["height"]:.6f}" '
+                f'font-family="monospace" fill="{colour}"{transform}>{escape(str(prim["value"]))}</text>'
+            )
+    parts.append("</svg>")
+    parts.append(f"<!-- units: {escape(units)}; primitives: {len(primitives)} -->")
+    return "\n".join(parts) + "\n"
+
+
+class SvgBackend:
+    name = NAME
+    capabilities = ALL_KINDS
+    requires = {"preview_only": True}
+
+    def __init__(self) -> None:
+        pass
+
+    def render(self, context: RenderContext) -> Artifact:
+        target: Path = context.job_dir / "preview.svg"
+        svg = render_svg(context.primitives, title=context.job_id, units=getattr(context.spec, "units", "unitless"))
+        target.write_text(svg, encoding="utf-8")
+        context.event("render", "svg preview written", bytes=len(svg.encode("utf-8")))
+        return Artifact(path=target, kind="svg", mime="image/svg+xml", details={"primitives": len(context.primitives)})

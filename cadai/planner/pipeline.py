@@ -1,0 +1,114 @@
+"""Planning pipeline: retrieve context, plan, validate, apply rules, retry once.
+
+A rejected plan is fed back to the planner with the validation error, so a
+local model gets one chance to fix itself. Nothing is ever drawn from a plan
+that failed validation.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Mapping, Sequence
+
+from ..geometry import compile_spec
+from ..knowledge import RuleReport, apply_rules
+from ..specification import Spec, SpecError
+from .base import PlanRequest, Planner, PlannerError, PlannerResult
+
+
+@dataclass
+class JobPlan:
+    spec: Spec
+    planner: str
+    model: str | None = None
+    attempts: int = 1
+    notes: list[str] = field(default_factory=list)
+    rules: RuleReport = field(default_factory=RuleReport)
+    context: list[dict] = field(default_factory=list)
+    primitives: list[dict] = field(default_factory=list)
+
+    def summary(self) -> dict:
+        return {
+            "planner": self.planner,
+            "model": self.model,
+            "attempts": self.attempts,
+            "units": self.spec.units,
+            "operations": self.spec.kinds(),
+            "op_count": self.spec.op_count,
+            "notes": list(self.notes),
+            "rules": self.rules.to_dict(),
+            "context_used": [item.get("id") for item in self.context],
+        }
+
+
+class PlannerPipeline:
+    def __init__(self, planner: Planner, *, rules: Mapping[str, Any] | None = None, store=None,
+                 max_attempts: int = 2, retrieval_results: int = 2, log=None, library: Mapping[str, Any] | None = None) -> None:
+        self.planner = planner
+        self.rules = dict(rules or {})
+        self.store = store
+        self.max_attempts = max(1, int(max_attempts))
+        self.retrieval_results = max(0, int(retrieval_results))
+        self.log = log
+        self.library = library or {}
+
+    def _log(self, stage: str, message: str, **fields: Any) -> None:
+        if self.log is not None:
+            self.log.event(stage, message, **fields)
+
+    def _context(self, prompt: str) -> list[dict]:
+        if not self.store or not self.retrieval_results:
+            return []
+        try:
+            return list(self.store.search(prompt, limit=self.retrieval_results))
+        except Exception as exc:  # retrieval must never block drawing
+            self._log("retrieval", f"historical search failed: {exc}", level="warning")
+            return []
+
+    def plan(self, prompt: str, *, units: str = "unitless", sheet: Mapping[str, Any] | None = None,
+             capabilities: Sequence[str] | None = None, job_id: str | None = None, **planner_kwargs: Any) -> JobPlan:
+        context = self._context(prompt)
+        request = PlanRequest(
+            prompt=prompt,
+            units=units,
+            sheet=sheet,
+            capabilities=frozenset(capabilities or ("line", "circle", "polyline", "text")),
+            context=tuple(context),
+            rules=self.rules,
+            max_operations=int(self.rules.get("max_operations", 500)),
+        )
+        self._log("plan", f"planning with {self.planner.name}", job_id=job_id, context=len(context))
+        notes: list[str] = []
+        feedback = ""
+        last_error = ""
+        for attempt in range(1, self.max_attempts + 1):
+            try:
+                result: PlannerResult = self.planner.plan(request, feedback=feedback, **planner_kwargs) if feedback else self.planner.plan(request, **planner_kwargs)
+            except PlannerError as exc:
+                self._log("plan", f"planner failed: {exc}", job_id=job_id, level="error", attempt=attempt)
+                raise
+            notes.extend(result.notes)
+            try:
+                spec = Spec.from_dict(result.raw, max_operations=int(self.rules.get("max_operations", 500)))
+                if spec.units == "unitless" and units != "unitless":
+                    spec = spec.with_units(units)
+                    notes.append(f"units defaulted to the job setting: {units}")
+                adjusted, report = apply_rules(spec, self.rules)
+                if not report.ok:
+                    raise SpecError("; ".join(report.errors))
+                primitives = compile_spec(adjusted, library=self.library)
+                missing = {prim["kind"] for prim in primitives} - set(request.capabilities)
+                if missing:
+                    raise SpecError(
+                        f"the chosen backend cannot draw: {', '.join(sorted(missing))}. "
+                        f"Supported: {', '.join(sorted(request.capabilities))}."
+                    )
+            except SpecError as exc:
+                last_error = str(exc)
+                self._log("validate", f"attempt {attempt} rejected: {last_error}", job_id=job_id, level="warning")
+                feedback = last_error
+                continue
+            self._log("validate", f"plan accepted on attempt {attempt}", job_id=job_id,
+                      operations=adjusted.kinds(), primitives=len(primitives))
+            return JobPlan(spec=adjusted, planner=result.planner, model=result.model, attempts=attempt,
+                           notes=notes, rules=report, context=context, primitives=primitives)
+        raise PlannerError(f"the plan was rejected {self.max_attempts} time(s). Last problem: {last_error}")

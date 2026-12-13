@@ -1,0 +1,72 @@
+[
+  {
+    "id": "rect-basic",
+    "prompt": "rectangle 100x60 at (0,0)",
+    "units": "mm",
+    "expect": {"kinds": {"rectangle": 1}, "bbox": [0, 0, 100, 60]},
+    "note": "the rectangle from the first starter, now through the full pipeline"
+  },
+  {
+    "id": "rect-arabic",
+    "prompt": "مستطيل 100x60 في (0,0)",
+    "units": "mm",
+    "expect": {"kinds": {"rectangle": 1}, "bbox": [0, 0, 100, 60]},
+    "note": "the same request written in Egyptian Arabic"
+  },
+  {
+    "id": "rect-and-line",
+    "prompt": "rectangle 100x60 at (0,0); line (0,0) to (100,60)",
+    "units": "mm",
+    "expect": {"kinds": {"rectangle": 1, "line": 1}, "bbox": [0, 0, 100, 60]},
+    "note": "two clauses, one drawing"
+  },
+  {
+    "id": "circle",
+    "prompt": "circle r 25 at (50,50)",
+    "units": "mm",
+    "expect": {"kinds": {"circle": 1}, "bbox": [25, 25, 75, 75]},
+    "note": "circles are drawn as ellipse elements in V8i"
+  },
+  {
+    "id": "text-label",
+    "prompt": "text \"COVER\" at (5,70) height 3",
+    "units": "mm",
+    "expect": {"kinds": {"text": 1}, "bbox": [5, 70, 5, 70]},
+    "note": "annotation text carries the drawing label"
+  },
+  {
+    "id": "closed-polyline",
+    "prompt": "polyline (0,0) (10,0) (10,10) closed",
+    "units": "mm",
+    "expect": {"kinds": {"polyline": 1}, "bbox": [0, 0, 10, 10]},
+    "note": "polyline closes back to the first point"
+  },
+  {
+    "id": "units-in-request",
+    "prompt": "rectangle 2x3 m at (0,0)",
+    "units": "unitless",
+    "expect": {"kinds": {"rectangle": 1}, "units": "m", "bbox": [0, 0, 2, 3]},
+    "note": "the parser reads units from the request when the job does not set them"
+  },
+  {
+    "id": "manhole-detail",
+    "prompt": "مستطيل 600x600 في (0,0) ودايرة نصف قطر 250 في (300,300)",
+    "units": "mm",
+    "expect": {"kinds": {"rectangle": 1, "circle": 1}, "bbox": [0, 0, 600, 600]},
+    "note": "a real detail shape from the synthetic historical fixtures"
+  },
+  {
+    "id": "refuse-vague",
+    "prompt": "make it look nice",
+    "units": "mm",
+    "expect": {"must_fail": true},
+    "note": "no geometry in the request: the pipeline must refuse rather than invent"
+  },
+  {
+    "id": "refuse-missing-size",
+    "prompt": "rectangle at (0,0)",
+    "units": "mm",
+    "expect": {"must_fail": true},
+    "note": "a missing dimension is never guessed"
+  }
+]

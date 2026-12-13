@@ -1,0 +1,116 @@
+"""Configuration: one JSON file, offline-safe defaults, no secrets in code.
+
+Relative paths resolve against the repository root, so a fresh clone works
+without editing anything. Company settings (seed DGN, storage path, V8i
+paths) belong in ``config/cadai.config.json``, which is git-ignored.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Mapping
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_CONFIG_PATH = REPO_ROOT / "config" / "cadai.config.json"
+EXAMPLE_CONFIG_PATH = REPO_ROOT / "config" / "cadai.config.example.json"
+
+DEFAULTS: dict[str, Any] = {
+    "paths": {
+        "jobs": "jobs",
+        "logs": "logs",
+        "storage": "data/projects.sqlite3",
+        "seed": "",
+        "rules": "backend/engineering-knowledge/rules/default_rules.json",
+        "symbols": ["drawing-engine/symbols/library/basic.json"],
+        "web": "apps/web-platform",
+    },
+    "network": {
+        # Deny by default. Even when allowed, only loopback hosts are reachable
+        # unless a company policy explicitly lists another internal host.
+        "allow_outbound": False,
+        "allowed_hosts": [],
+        "local_model": {"host": "127.0.0.1", "port": 11434},
+    },
+    "planner": {"default": "rule_based", "max_attempts": 2, "retrieval_results": 2, "timeout": 120},
+    "backend": {
+        "default": "svg",
+        "microstation_v8i": {"exe": "", "mvba": "", "timeout": 180},
+    },
+    "logging": {"include_content": False, "max_bytes": 8388608},
+    "api": {"host": "127.0.0.1", "port": 8765},
+}
+
+
+def _merge(base: dict, override: Mapping[str, Any]) -> dict:
+    for key, value in override.items():
+        if isinstance(value, Mapping) and isinstance(base.get(key), dict):
+            _merge(base[key], value)
+        else:
+            base[key] = value
+    return base
+
+
+@dataclass
+class Config:
+    data: dict[str, Any] = field(default_factory=lambda: copy.deepcopy(DEFAULTS))
+    root: Path = REPO_ROOT
+    source: Path | None = None
+
+    # -- access --------------------------------------------------------
+    def get(self, dotted: str, default: Any = None) -> Any:
+        node: Any = self.data
+        for part in dotted.split("."):
+            if not isinstance(node, dict) or part not in node:
+                return default
+            node = node[part]
+        return node
+
+    def path(self, dotted: str) -> Path:
+        """Resolve a configured path against the repository root."""
+        value = self.get(dotted)
+        if not value:
+            raise KeyError(f"configuration value {dotted!r} is empty")
+        candidate = Path(value)
+        return candidate if candidate.is_absolute() else (self.root / candidate)
+
+    def resolve_paths(self) -> None:
+        for key in ("jobs", "logs"):
+            self.data["paths"][key] = str(self.path(f"paths.{key}"))
+        storage = self.get("paths.storage")
+        if storage and "://" not in str(storage):
+            self.data["paths"]["storage"] = str(self.path("paths.storage"))
+
+    def to_dict(self, *, redact: bool = True) -> dict:
+        """A JSON-safe view for the API. Nothing secret lives here by design."""
+        return copy.deepcopy(self.data)
+
+
+def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] | None = None) -> Config:
+    data = copy.deepcopy(DEFAULTS)
+    source: Path | None = None
+    candidate = Path(path) if path else DEFAULT_CONFIG_PATH
+    if candidate.exists():
+        raw = json.loads(candidate.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError(f"{candidate}: configuration must be a JSON object.")
+        _merge(data, raw)
+        source = candidate
+    if overrides:
+        _merge(data, overrides)
+    env = {
+        "CADAI_ALLOW_NETWORK": lambda value: data["network"].__setitem__("allow_outbound", value not in ("0", "", "false", "False")),
+        "CADAI_JOBS": lambda value: data["paths"].__setitem__("jobs", value),
+        "CADAI_LOGS": lambda value: data["paths"].__setitem__("logs", value),
+        "CADAI_STORAGE": lambda value: data["paths"].__setitem__("storage", value),
+        "CADAI_SEED": lambda value: data["paths"].__setitem__("seed", value),
+        "CADAI_LOG_CONTENT": lambda value: data["logging"].__setitem__("include_content", value not in ("0", "", "false", "False")),
+    }
+    for name, apply in env.items():
+        if name in os.environ:
+            apply(os.environ[name])
+    config = Config(data=data, root=REPO_ROOT, source=source)
+    config.resolve_paths()
+    return config

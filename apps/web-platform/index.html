@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>cadai - من كلامك لملف رسم</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <h1>cadai</h1>
+    <p class="sub">اكتب المطلوب بالعربي أو الإنجليزي، والبرنامج يرسمه في MicroStation V8i ويرجّع ملف DGN.</p>
+    <p id="offline-badge" class="badge">جارٍ فحص وضع الشبكة...</p>
+  </header>
+
+  <main>
+    <section class="panel">
+      <h2>طلب جديد</h2>
+      <label for="prompt">الطلب</label>
+      <textarea id="prompt" rows="4" placeholder="مثال: مستطيل 100x60 مم في (0,0) ونص &quot;COVER&quot; عند (5,70)"></textarea>
+
+      <div class="row">
+        <div>
+          <label for="units">الوحدات</label>
+          <select id="units">
+            <option value="mm" selected>mm</option>
+            <option value="cm">cm</option>
+            <option value="m">m</option>
+            <option value="in">in</option>
+            <option value="ft">ft</option>
+            <option value="unitless">unitless</option>
+          </select>
+        </div>
+        <div>
+          <label for="backend">برنامج الرسم</label>
+          <select id="backend">
+            <option value="svg">معاينة SVG</option>
+            <option value="dxf">DXF</option>
+            <option value="microstation_v8i">MicroStation V8i</option>
+          </select>
+        </div>
+        <div>
+          <label for="planner">المخطّط</label>
+          <select id="planner">
+            <option value="rule_based">بدون موديل (قواعد ثابتة)</option>
+            <option value="ollama">موديل محلي على هذا الجهاز</option>
+          </select>
+        </div>
+        <div>
+          <label for="model">اسم الموديل المحلي</label>
+          <input id="model" placeholder="مثال: qwen2.5-coder:7b">
+        </div>
+      </div>
+
+      <div class="row">
+        <button id="submit">ارسم</button>
+        <button id="dry" class="secondary">معاينة فقط</button>
+      </div>
+      <p id="status" class="status"></p>
+    </section>
+
+    <section class="panel" id="result-panel" hidden>
+      <h2>النتيجة</h2>
+      <div id="result-meta" class="meta"></div>
+      <div id="preview" class="preview"></div>
+      <p><a id="artifact-link" href="#" hidden>تنزيل الملف</a></p>
+      <details>
+        <summary>سجل الخطوات</summary>
+        <pre id="log"></pre>
+      </details>
+      <details>
+        <summary>الرسمة (JSON)</summary>
+        <pre id="spec"></pre>
+      </details>
+    </section>
+
+    <section class="panel">
+      <h2>بحث في المشاريع القديمة</h2>
+      <div class="row">
+        <input id="knowledge-query" placeholder="مثال: غرفة طلمبات">
+        <button id="knowledge-search" class="secondary">ابحث</button>
+      </div>
+      <div id="knowledge-results" class="meta"></div>
+    </section>
+
+    <section class="panel">
+      <h2>آخر الوظائف</h2>
+      <div id="jobs" class="meta"></div>
+    </section>
+  </main>
+
+  <footer>
+    <p>كل شيء يعمل على هذا الجهاز: لا سحابة، ولا إرسال لأي خدمة خارجية. ملفات الوظائف في مجلد <code>jobs/</code> واللوجز في <code>logs/</code>.</p>
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>
