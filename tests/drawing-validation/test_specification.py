@@ -52,7 +52,8 @@ class SpecificationTests(unittest.TestCase):
     def test_schema_matches_operations(self):
         doc = schema()
         kinds = {option["properties"]["op"]["const"] for option in doc["properties"]["operations"]["items"]["anyOf"]}
-        self.assertEqual(kinds, {"line", "rectangle", "circle", "polyline", "text", "symbol"})
+        self.assertEqual(kinds, {"line", "rectangle", "circle", "polyline", "text", "symbol",
+                                 "arc", "semicircle", "slot", "bolt_circle", "rounded_rectangle", "dimension"})
         self.assertEqual(doc["properties"]["operations"]["maxItems"], 500)
 
     def test_compatible_with_the_first_starter_plan(self):

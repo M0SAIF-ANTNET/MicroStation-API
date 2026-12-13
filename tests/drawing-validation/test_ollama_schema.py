@@ -10,7 +10,10 @@ from cadai.specification import (LAYER_RE, SCHEMA_LAYER_PATTERN, SCHEMA_SYMBOL_P
 class SchemaCompatTests(unittest.TestCase):
     def test_every_schema_pattern_is_anchored(self):
         patterns = schema_patterns()
-        self.assertEqual(len(patterns), 7)
+        # Every operation branch that carries a layer or a symbol name adds one.
+        branches = schema()["properties"]["operations"]["items"]["anyOf"]
+        self.assertGreaterEqual(len(patterns), len(branches))
+        self.assertEqual(set(patterns), {SCHEMA_LAYER_PATTERN, SCHEMA_SYMBOL_PATTERN})
         for pattern in patterns:
             self.assertTrue(pattern.startswith("^"), pattern)
             self.assertTrue(pattern.endswith("$"), pattern)
@@ -44,7 +47,8 @@ class SchemaCompatTests(unittest.TestCase):
     def test_schema_still_describes_the_operations(self):
         document = schema()
         kinds = [option["properties"]["op"]["const"] for option in document["properties"]["operations"]["items"]["anyOf"]]
-        self.assertEqual(sorted(kinds), ["circle", "line", "polyline", "rectangle", "symbol", "text"])
+        self.assertEqual(sorted(kinds), ["arc", "bolt_circle", "circle", "dimension", "line", "polyline",
+                                         "rectangle", "rounded_rectangle", "semicircle", "slot", "symbol", "text"])
 
     def test_schema_compat_reports_ok(self):
         report = schema_compat()

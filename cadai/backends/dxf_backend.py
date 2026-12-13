@@ -3,7 +3,12 @@
 Useful for AutoCAD, BricsCAD, ZWCAD and any viewer. Note that DXF R12 is an
 ANSI-era format; non-Latin text needs a newer DXF version or a font mapping,
 so Arabic labels are written as UTF-8 bytes and may need a viewer that accepts
-them. Geometry (lines, circles, polylines) is unaffected.
+them. Geometry (lines, circles, arcs, polylines) is unaffected.
+
+An arc is written as a real DXF ARC entity. DXF arcs are always counter-
+clockwise from the start angle to the end angle, so a clockwise arc is written
+with its two angles swapped. A closed arc's chord arrives as an ordinary LINE
+primitive, so nothing here has to know what "closed" means.
 """
 from __future__ import annotations
 
@@ -48,6 +53,14 @@ def build_dxf(primitives: list[dict]) -> str:
             emit(0, "CIRCLE"); emit(8, layer)
             emit(10, f'{prim["cx"]:.6f}'); emit(20, f'{prim["cy"]:.6f}'); emit(30, "0.0")
             emit(40, f'{prim["radius"]:.6f}')
+        elif kind == "arc":
+            start, end = float(prim["start_deg"]), float(prim["end_deg"])
+            if prim.get("direction", "ccw") == "cw":
+                start, end = end, start
+            emit(0, "ARC"); emit(8, layer)
+            emit(10, f'{prim["cx"]:.6f}'); emit(20, f'{prim["cy"]:.6f}'); emit(30, "0.0")
+            emit(40, f'{prim["radius"]:.6f}')
+            emit(50, f"{start:.6f}"); emit(51, f"{end:.6f}")
         elif kind == "polyline":
             emit(0, "POLYLINE"); emit(8, layer); emit(66, 1); emit(70, 1 if prim.get("closed") else 0)
             for x, y in prim["points"]:
@@ -67,7 +80,7 @@ def count_entities(text: str) -> dict[str, int]:
     lines = text.splitlines()
     tally: dict[str, int] = {}
     for index, line in enumerate(lines[:-1]):
-        if line.strip() == "0" and lines[index + 1].strip() in ("LINE", "CIRCLE", "POLYLINE", "TEXT", "VERTEX"):
+        if line.strip() == "0" and lines[index + 1].strip() in ("LINE", "CIRCLE", "ARC", "POLYLINE", "TEXT", "VERTEX"):
             name = lines[index + 1].strip()
             tally[name] = tally.get(name, 0) + 1
     return tally

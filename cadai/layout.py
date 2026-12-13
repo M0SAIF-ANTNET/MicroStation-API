@@ -22,7 +22,8 @@ def translate(primitives: Sequence[Mapping[str, Any]], dx: float, dy: float) -> 
             item["y1"] += dy
             item["x2"] += dx
             item["y2"] += dy
-        elif kind == "circle":
+        elif kind in ("circle", "arc"):
+            # An arc keeps its angles: moving it must never rotate it.
             item["cx"] += dx
             item["cy"] += dy
         elif kind == "polyline":

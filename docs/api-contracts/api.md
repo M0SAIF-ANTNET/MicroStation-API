@@ -66,6 +66,13 @@ request body.
  "backend": "svg"}
 ```
 
+Operations: `line`, `rectangle`, `circle`, `polyline`, `text`, `symbol`, `arc`, `semicircle`,
+`slot`, `bolt_circle`, `rounded_rectangle`, `dimension`. An `arc` carries `cx`, `cy`, `radius`,
+`start_deg`, `end_deg`, optional `direction` (`ccw`/`cw`) and a required `closed`: `closed: true`
+draws the chord as well, which is what makes a closed half circle different from an open one. A
+whole turn is refused (`use the circle operation`), and a `dimension` prints the distance between
+its two points unless it is given its own `value`.
+
 ## Errors
 
 ```json

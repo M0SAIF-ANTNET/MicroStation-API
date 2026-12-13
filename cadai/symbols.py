@@ -17,7 +17,7 @@ from typing import Any, Iterable, Mapping
 
 from .specification import SpecError
 
-ALLOWED_KINDS = ("line", "circle", "polyline", "text", "rectangle")
+ALLOWED_KINDS = ("line", "circle", "arc", "polyline", "text", "rectangle")
 
 
 def load_library_file(path: str | Path) -> dict:
@@ -77,6 +77,25 @@ def expand_symbol(op: Mapping[str, Any], library: Mapping[str, Any]) -> list[dic
             cx, cy = place(prim["cx"], prim["cy"])
             primitives.append({"kind": "circle", "cx": cx, "cy": cy, "radius": round(prim["radius"] * scale, 6),
                                "layer": prim.get("layer", layer)})
+        elif kind == "arc":
+            # A placed arc keeps its shape: the centre moves, the radius scales
+            # and both angles turn with the symbol. Rotation never flips the
+            # direction, because a symbol is placed, not mirrored.
+            cx, cy = place(prim["cx"], prim["cy"])
+            start = round((float(prim["start_deg"]) + rotation) % 360.0, 6)
+            end = round((float(prim["end_deg"]) + rotation) % 360.0, 6)
+            radius = round(prim["radius"] * scale, 6)
+            primitives.append({"kind": "arc", "cx": cx, "cy": cy, "radius": radius,
+                               "start_deg": start, "end_deg": end,
+                               "direction": prim.get("direction", "ccw"), "layer": prim.get("layer", layer)})
+            if prim.get("closed"):
+                a0, a1 = math.radians(start), math.radians(end)
+                primitives.append({"kind": "line",
+                                   "x1": round(cx + radius * math.cos(a0), 6),
+                                   "y1": round(cy + radius * math.sin(a0), 6),
+                                   "x2": round(cx + radius * math.cos(a1), 6),
+                                   "y2": round(cy + radius * math.sin(a1), 6),
+                                   "layer": prim.get("layer", layer)})
         elif kind == "polyline":
             points = [list(place(point[0], point[1])) for point in prim["points"]]
             primitives.append({"kind": "polyline", "points": points, "closed": bool(prim.get("closed")),

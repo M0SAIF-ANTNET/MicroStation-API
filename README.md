@@ -29,6 +29,33 @@ python demo/evaluate.py                           # 10 example prompts, pass/fai
 
 Arabic works too: `python -m cadai.cli plan --prompt "مستطيل 100x60 في (0,0) ونص \"COVER\" عند (5,70)" --units mm`
 
+## Curves and composites
+
+Arcs are real curves: one path in the preview, one `ARC` entity in the DXF, never a fan of short
+lines. The shapes engineers actually draw are operations of their own, not something assembled by
+hand:
+
+```bash
+python -m cadai.cli run --prompt "نص دائرة نصف قطر 20 في (0,0) مقفولة" --units mm --backend dxf
+python -m cadai.cli run --prompt "قوس نصف قطر 18 في (80,0) من 0 إلى 180" --units mm --backend dxf
+python demo/run_benchmark.py        # one multi-feature plate, Arabic and English, svg + dxf
+```
+
+| Operation | Draws |
+|---|---|
+| `arc` | a real arc: centre, radius, start and end angle, direction, and `closed` for its chord |
+| `semicircle` | a half circle; `closed` adds the diameter, so open and closed are different drawings |
+| `slot` | an obround: two straight sides and two half-circle ends |
+| `bolt_circle` | a pitch circle of evenly spaced holes |
+| `rounded_rectangle` | four sides and four quarter-circle corners |
+| `dimension` | an aligned linear dimension: extension lines, ticks, and the measured number |
+
+A half circle is never answered with a circle. The request is read for what it says («نص دائرة» is
+half a circle, «ربع دائرة» a quarter), an assumption is written into the job notes when the request
+leaves something open, and a request with no size is refused with the sentence that would work
+instead of drawn at a guessed radius. `microstation_v8i` does not draw arcs in this build and says so
+rather than dropping the curve: use `svg` or `dxf` for anything with an arc.
+
 ## Complex projects from a folder
 
 Point the tool at one approved folder, get a brief with provenance, then one composed drawing:

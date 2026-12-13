@@ -9,9 +9,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
+from ..backends.base import ALL_KINDS
 from ..geometry import compile_spec
 from ..knowledge import RuleReport, apply_rules
 from ..specification import Spec, SpecError
+from . import intent
 from .base import PlanRequest, Planner, PlannerError, PlannerResult
 
 
@@ -71,7 +73,7 @@ class PlannerPipeline:
             prompt=prompt,
             units=units,
             sheet=sheet,
-            capabilities=frozenset(capabilities or ("line", "circle", "polyline", "text")),
+            capabilities=frozenset(capabilities or ALL_KINDS),
             context=tuple(context),
             rules=self.rules,
             max_operations=int(self.rules.get("max_operations", 500)),
@@ -95,6 +97,12 @@ class PlannerPipeline:
                 adjusted, report = apply_rules(spec, self.rules)
                 if not report.ok:
                     raise SpecError("; ".join(report.errors))
+                # A valid plan can still answer a different question: a circle
+                # for a request that asked for a half circle. That rejection is
+                # fed back to the planner like any other validation error.
+                ignored = intent.check(request.prompt, adjusted)
+                if ignored:
+                    raise SpecError(ignored)
                 primitives = compile_spec(adjusted, library=self.library)
                 missing = {prim["kind"] for prim in primitives} - set(request.capabilities)
                 if missing:

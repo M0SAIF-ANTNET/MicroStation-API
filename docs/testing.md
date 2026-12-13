@@ -3,15 +3,22 @@
 ## Offline suite (no CAD, no model, no network)
 
 ```bash
-python -m unittest discover -s tests -t .     # 164 tests
+python -m unittest discover -s tests -t .     # 238 tests
 python demo/evaluate.py                       # 10 example prompts
 python demo/run_project.py                    # folder -> brief -> sections -> drawing
+python demo/run_benchmark.py                  # one multi-feature plate, Arabic and English
 python -m cadai.cli selftest                  # svg + dxf + egress block
 ```
 
 | Area | File | Covers |
 |---|---|---|
 | Geometry | `tests/geometry/test_geometry.py`, `test_layout.py` | rectangle expansion, bounds, digests, closed polylines, symbol transform, opt-in sheet placement |
+| Arcs | `tests/drawing-validation/test_arcs.py` | a half circle is half a circle in validation, bounds, the SVG path and the DXF `ARC`; clockwise mirrors counter-clockwise; small and large arc flags; a whole turn refused; `closed` required; placing on a sheet never rotates an arc |
+| Composites | `tests/drawing-validation/test_composites.py` | slot, bolt circle, rounded rectangle and dimension arithmetic: entity counts, bounds, rotation, unit-scaled defaults, refusal cases |
+| Arabic curves | `tests/drawing-validation/test_arabic_curves.py` | «نص دائرة» is a semicircle, «ربع دائرة» a quarter arc, closed and open wording, missing radius refused, unsupported shapes named |
+| Curve jobs | `tests/integration/test_curve_pipeline.py` | the job path with an arc: preview, DXF, notes carrying the assumption, refusal when unsized, V8i refusing `arc`, composed panels with arcs, project validation |
+| Model schema with arcs | `tests/integration/test_ollama_arc_schema.py` | the exact request body the local model receives: schema equality, closed operation branches, `closed` required, direction enum, no escaped pattern in either profile, a semicircle reply drawn as an arc |
+| Engineering benchmark | `tests/benchmark/test_engineering_benchmark.py` | one multi-feature plate planned from the Arabic and the English prompt: same drawing from both, every feature placed, SVG and DXF carrying the same entities, an unsupported feature refused with exit code 2 |
 | Spec validation | `tests/drawing-validation/test_specification.py` | rejection cases (bad types, unknown fields, JSON tricks, sheet rules), legacy plan compatibility |
 | Model schema | `tests/drawing-validation/test_ollama_schema.py` | every schema pattern anchored, no wire pattern carries a backslash, the two wire patterns pinned, plain profile has no pattern, wire pattern equivalent to the validation rule, layer still refused, probe fails closed |
 | Refused request | `tests/integration/test_model_fallback.py` | a server refusing the full schema falls back to plain, the accepted profile is recorded, the server's own refusal text reaches the error, an unreachable server still says so, a job succeeds on the plain profile |

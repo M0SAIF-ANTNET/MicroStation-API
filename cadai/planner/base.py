@@ -14,7 +14,7 @@ class PlanRequest:
     prompt: str
     units: str = "unitless"
     sheet: Mapping[str, Any] | None = None
-    capabilities: frozenset[str] = frozenset({"line", "circle", "polyline", "text"})
+    capabilities: frozenset[str] = frozenset({"line", "circle", "arc", "polyline", "text"})
     context: Sequence[Mapping[str, Any]] = ()
     rules: Mapping[str, Any] = field(default_factory=dict)
     max_operations: int = 500
@@ -43,6 +43,10 @@ def system_prompt(request: PlanRequest) -> str:
         "Reply with JSON only, matching the supplied schema.",
         f"Supported operations: {', '.join(sorted(request.capabilities))}.",
         "A rectangle's x,y is its lower-left corner; width and height must be positive.",
+        "An arc needs cx, cy, radius, start_deg, end_deg, direction (ccw or cw) and closed. "
+        "closed=true draws the chord as well; for a half circle that chord is the diameter. "
+        "Never answer a request for a half circle with a circle operation.",
+        "Angles are degrees, counter-clockwise from +X, with +Y up.",
         "All coordinates and sizes are in the drawing's master units.",
         f"The drawing uses units: {request.units}.",
         "Never invent dimensions. If a dimension, position or unit is missing, or the request needs an "
@@ -72,6 +76,20 @@ def _describe_operation(op: Mapping[str, Any]) -> str:
         return f"circle r={op.get('radius')} at ({op.get('cx')},{op.get('cy')})"
     if kind == "polyline":
         return f"polyline {len(op.get('points') or [])} points"
+    if kind == "arc":
+        return (f"arc r={op.get('radius')} at ({op.get('cx')},{op.get('cy')}) "
+                f"{op.get('start_deg')}->{op.get('end_deg')} {op.get('direction', 'ccw')} closed={op.get('closed')}")
+    if kind == "semicircle":
+        return f"semicircle r={op.get('radius')} at ({op.get('cx')},{op.get('cy')}) closed={op.get('closed')}"
+    if kind == "slot":
+        return f"slot {op.get('length')}x{op.get('width')} at ({op.get('cx')},{op.get('cy')}) angle {op.get('angle', 0)}"
+    if kind == "bolt_circle":
+        return (f"bolt circle r={op.get('radius')} count={op.get('count')} hole r={op.get('hole_radius')} "
+                f"at ({op.get('cx')},{op.get('cy')})")
+    if kind == "rounded_rectangle":
+        return f"rounded rectangle {op.get('width')}x{op.get('height')} r={op.get('radius')} at ({op.get('x')},{op.get('y')})"
+    if kind == "dimension":
+        return f"dimension ({op.get('x1')},{op.get('y1')})->({op.get('x2')},{op.get('y2')})"
     if kind == "text":
         return f"text {op.get('height')} high at ({op.get('x')},{op.get('y')})"
     return str(kind)
