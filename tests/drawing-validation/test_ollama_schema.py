@@ -1,3 +1,4 @@
+import json
 import re
 import unittest
 
@@ -13,6 +14,22 @@ class SchemaCompatTests(unittest.TestCase):
         for pattern in patterns:
             self.assertTrue(pattern.startswith("^"), pattern)
             self.assertTrue(pattern.endswith("$"), pattern)
+
+    def test_no_wire_pattern_needs_a_backslash_escape(self):
+        # A regex-to-grammar step refuses "\-" inside a character class and
+        # answers HTTP 400 before the model runs. Keeping the hyphen last needs
+        # no escape, so no wire pattern may carry a backslash at all.
+        for pattern in schema_patterns():
+            self.assertNotIn("\\", pattern, pattern)
+
+    def test_the_wire_patterns_are_the_grammar_safe_form(self):
+        self.assertEqual(SCHEMA_LAYER_PATTERN, r"^[A-Za-z0-9_. -]{1,32}$")
+        self.assertEqual(SCHEMA_SYMBOL_PATTERN, r"^[A-Za-z0-9_-]{1,64}$")
+
+    def test_the_plain_profile_carries_no_pattern(self):
+        self.assertEqual(schema_patterns(profile="plain"), [])
+        self.assertNotIn("pattern", json.dumps(schema("plain")))
+        self.assertNotIn("$schema", json.dumps(schema("plain")))
 
     def test_the_wire_patterns_match_the_validation_rules(self):
         for pattern, rule in ((SCHEMA_LAYER_PATTERN, LAYER_RE), (SCHEMA_SYMBOL_PATTERN, SYMBOL_RE)):

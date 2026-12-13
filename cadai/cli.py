@@ -166,6 +166,60 @@ def cmd_intake(args, config) -> int:
     return 0
 
 
+def cmd_approve_root(args, config) -> int:
+    """Add one read-only folder to ``intake.roots`` without hand-editing JSON."""
+    from .config import DEFAULT_CONFIG_PATH
+    from .intake.policy import IntakeError
+    raw_path = Path(str(args.path)).expanduser()
+    try:
+        approved = ApprovedRoots([{"label": args.label or raw_path.name, "path": str(raw_path)}])
+    except IntakeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    root = approved.roots[0]
+    target = Path(args.config) if args.config else DEFAULT_CONFIG_PATH
+    document: dict = {}
+    if target.exists():
+        try:
+            loaded = json.loads(target.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            print(f"error: {target} is not valid JSON ({exc.msg})", file=sys.stderr)
+            return 2
+        if not isinstance(loaded, dict):
+            print(f"error: {target} must contain a JSON object", file=sys.stderr)
+            return 2
+        document = loaded
+        backup = target.with_name(target.name + ".bak")
+        if not backup.exists():
+            backup.write_text(target.read_text(encoding="utf-8"), encoding="utf-8")
+    intake = document.setdefault("intake", {})
+    if not isinstance(intake, dict):
+        print("error: intake in the config must be an object", file=sys.stderr)
+        return 2
+    roots = intake.setdefault("roots", [])
+    if not isinstance(roots, list):
+        print("error: intake.roots in the config must be a list", file=sys.stderr)
+        return 2
+    known = set()
+    for item in roots:
+        candidate = item.get("path") if isinstance(item, dict) else item
+        try:
+            known.add(str(Path(str(candidate)).expanduser().resolve()))
+        except (OSError, RuntimeError):
+            continue
+    added = str(root.path) not in known
+    if added:
+        roots.append({"label": root.label, "path": str(root.path), "content": args.content})
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_name(target.name + ".tmp")
+    temp.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    temp.replace(target)
+    print(json.dumps({"config": str(target), "added": added, "roots": roots,
+                      "next": "restart `cadai serve` so the web page sees the folder"},
+                     ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_learn(args, config) -> int:
     if args.tags:
         print(json.dumps({"tags": available_tags()}, indent=2))
@@ -365,6 +419,14 @@ def build_parser() -> argparse.ArgumentParser:
     intake.add_argument("--max-total-bytes", dest="max_total_bytes", type=int)
     intake.add_argument("--max-depth", dest="max_depth", type=int)
     intake.set_defaults(func=cmd_intake)
+
+    approve = sub.add_parser("approve-root", help="add one read-only folder to intake.roots")
+    approve.add_argument("--path", required=True, help="the folder to approve for reading")
+    approve.add_argument("--label", default="", help="a short name shown in the web page")
+    approve.add_argument("--content", default="company", choices=("company", "synthetic", "public"),
+                         help="what the folder holds; company content never leaves the machine")
+    approve.add_argument("--config", default="", help="config file to update (default config/cadai.config.json)")
+    approve.set_defaults(func=cmd_approve_root)
 
     learn = sub.add_parser("learn", help="list or select curated open-source learning sources")
     learn.add_argument("--query", default="")

@@ -197,7 +197,7 @@ class ProjectRunner:
                sheet: Mapping[str, Any] | None = None, backend: str = "", planner_names: Sequence[str] | None = None,
                learning_ids: Sequence[str] = (), online_sections: Sequence[str] = (),
                approval_dir: str | Path | None = None, dry_run: bool = False,
-               max_sections: int | None = None) -> dict:
+               max_sections: int | None = None, model: str = "") -> dict:
         job_id, job_dir = self._job_dir()
         started = _now()
         backend_name = (backend or self.config.get("backend.default", "svg")).strip().lower()
@@ -232,7 +232,7 @@ class ProjectRunner:
             backend_obj = build_backend(backend_name, self.config)
             capabilities = sorted(getattr(backend_obj, "capabilities", ()))
             orchestrator = ProjectOrchestrator(
-                planners={name: self._planner(name, self.config.get("project.model", "") or "")
+                planners={name: self._planner(name, model or self.config.get("project.model", "") or "")
                           for name in self._planner_names(planner_names)},
                 rules=self.rules, library=self.library, store=self.store, log=self.log,
                 max_attempts=int(self.config.get("planner.max_attempts", 2)),

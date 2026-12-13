@@ -35,8 +35,11 @@ def render_svg(primitives: list[dict], *, title: str = "drawing", units: str = "
     height = (max_y - min_y) + 2 * pad
     parts = [
         '<?xml version="1.0" encoding="UTF-8"?>',
+        # direction="ltr" is not cosmetic. This preview is inlined into a
+        # right-to-left page, and an inherited rtl direction anchors SVG text at its
+        # right edge: every label shifts left and is cut at the sheet edge.
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{min_x - pad:.6f} {-max_y - pad:.6f} {width:.6f} {height:.6f}" '
-        f'width="900" height="{max(120, int(900 * height / max(width, 1e-6)))}" role="img">',
+        f'width="900" height="{max(120, int(900 * height / max(width, 1e-6)))}" direction="ltr" role="img">',
         f"<title>{escape(title)}</title>",
         '<rect x="{:.6f}" y="{:.6f}" width="{:.6f}" height="{:.6f}" fill="#ffffff"/>'.format(
             min_x - pad, -max_y - pad, width, height),
@@ -63,7 +66,8 @@ def render_svg(primitives: list[dict], *, title: str = "drawing", units: str = "
             transform = f' transform="rotate({-rotation:.6f} {prim["x"]:.6f} {-prim["y"]:.6f})"' if rotation else ""
             parts.append(
                 f'<text x="{prim["x"]:.6f}" y="{-prim["y"]:.6f}" font-size="{prim["height"]:.6f}" '
-                f'font-family="monospace" fill="{colour}"{transform}>{escape(str(prim["value"]))}</text>'
+                f'font-family="monospace" text-anchor="start" fill="{colour}"{transform}>'
+                f'{escape(str(prim["value"]))}</text>'
             )
     parts.append("</svg>")
     parts.append(f"<!-- units: {escape(units)}; primitives: {len(primitives)} -->")

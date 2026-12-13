@@ -29,14 +29,28 @@ UNITS = tuple(UNITS_TO_MM)
 LAYER_RE = re.compile(r"[A-Za-z0-9_.\- ]{1,32}\Z")
 SYMBOL_RE = re.compile(r"[A-Za-z0-9_\-]{1,64}\Z")
 
-# Patterns as they are handed to a model in the JSON Schema. Ollama's schema
-# validator rejects a pattern that is not anchored with ^...$, and it rejects
-# the whole request (HTTP 400) before the model ever runs. The wire patterns are
-# therefore explicit anchored equivalents of the two rules above. Validation in
-# this module is unchanged: a model reply is still checked against LAYER_RE and
-# SYMBOL_RE, so an out-of-rule name is refused exactly as before.
-SCHEMA_LAYER_PATTERN = r"^[A-Za-z0-9_.\- ]{1,32}$"
-SCHEMA_SYMBOL_PATTERN = r"^[A-Za-z0-9_\-]{1,64}$"
+# Patterns as they are handed to a model in the JSON Schema. Two separate
+# server rules apply, and both cost a whole request when broken:
+#
+# 1. the pattern must be anchored with ^...$;
+# 2. it must survive the server's regex-to-grammar step. A backslash-escaped
+#    hyphen inside a character class (``\-``) fails that step, and the server
+#    answers HTTP 400 "grammar parser initialization failure" before the model
+#    runs. Writing the hyphen last in the class needs no escape and converts
+#    cleanly. Verified against Ollama: ``\-`` refused, hyphen last accepted,
+#    same drawings.
+#
+# These are the wire patterns only. Validation in this module is unchanged: a
+# model reply is still checked against LAYER_RE and SYMBOL_RE, so an out-of-rule
+# name is refused exactly as before.
+SCHEMA_LAYER_PATTERN = r"^[A-Za-z0-9_. -]{1,32}$"
+SCHEMA_SYMBOL_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
+
+# Two profiles of the same schema. ``full`` is the tightest description; a
+# server whose schema-to-grammar step refuses a keyword it does not implement
+# gets ``plain`` instead, which keeps the drawing shape and drops the keywords
+# that can be refused. Neither profile changes validation in this module.
+SCHEMA_PROFILES = ("full", "plain")
 
 REQUIRED_FIELDS = {
     "line": ("op", "x1", "y1", "x2", "y2"),
@@ -295,25 +309,51 @@ def _reject_constant(token: str):
     raise SpecError(f"invalid numeric constant: {token}.")
 
 
-def schema() -> dict:
-    """JSON Schema for the spec, handed to a model as its structured-output format."""
+def schema(profile: str = "full") -> dict:
+    """JSON Schema for the spec, handed to a model as its structured-output format.
+
+    ``profile="full"`` describes the rules most tightly: anchored ``pattern``,
+    ``const``, ``exclusiveMinimum`` and a ``$schema`` declaration.
+    ``profile="plain"`` keeps the same drawing shape and drops the keywords a
+    server's schema-to-grammar step can refuse: no ``pattern``, ``const``
+    written as a one-value ``enum``, ``exclusiveMinimum`` written as
+    ``minimum``, and no ``$schema`` or ``title``.
+
+    Validation does not move with the profile. A reply is checked against
+    :data:`LAYER_RE`, :data:`SYMBOL_RE` and the numeric rules in this module
+    whatever the model was shown, so the plain profile cannot let an
+    out-of-rule layer name or a zero width through. ``cadai probe`` reports
+    which profile a server accepts.
+    """
+    if profile not in SCHEMA_PROFILES:
+        raise ValueError(f"unknown schema profile {profile!r}; choose one of {', '.join(SCHEMA_PROFILES)}")
+    plain = profile == "plain"
     number = {"type": "number", "minimum": -MAX_COORD, "maximum": MAX_COORD}
     point = {"type": "array", "items": number, "minItems": 2, "maxItems": 2}
-    layer = {"type": "string", "pattern": SCHEMA_LAYER_PATTERN}
-    return {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "cadai drawing spec",
+    layer = {"type": "string"} if plain else {"type": "string", "pattern": SCHEMA_LAYER_PATTERN}
+    symbol = {"type": "string"} if plain else {"type": "string", "pattern": SCHEMA_SYMBOL_PATTERN}
+
+    def positive(maximum: float) -> dict:
+        if plain:
+            return {"type": "number", "minimum": 0, "maximum": maximum}
+        return {"type": "number", "exclusiveMinimum": 0, "maximum": maximum}
+
+    def kind(value: str) -> dict:
+        return {"enum": [value]} if plain else {"const": value}
+
+    document = {
         "type": "object",
         "additionalProperties": False,
         "required": ["operations"],
         "properties": {
-            "spec_version": {"type": "integer", "const": SPEC_VERSION},
+            "spec_version": {"type": "integer", "enum": [SPEC_VERSION]},
             "units": {"type": "string", "enum": list(UNITS)},
             "sheet": {
                 "type": "object",
                 "additionalProperties": False,
                 "required": ["width", "height"],
-                "properties": {"width": {"type": "number", "exclusiveMinimum": 0}, "height": {"type": "number", "exclusiveMinimum": 0}, "margin": {"type": "number", "minimum": 0}},
+                "properties": {"width": positive(MAX_COORD), "height": positive(MAX_COORD),
+                               "margin": {"type": "number", "minimum": 0}},
             },
             "meta": {"type": "object"},
             "operations": {
@@ -323,35 +363,37 @@ def schema() -> dict:
                 "items": {
                     "anyOf": [
                         {"type": "object", "additionalProperties": False, "required": ["op", "x1", "y1", "x2", "y2"],
-                         "properties": {"op": {"const": "line"}, "x1": number, "y1": number, "x2": number, "y2": number, "layer": layer}},
+                         "properties": {"op": kind("line"), "x1": number, "y1": number, "x2": number,
+                                        "y2": number, "layer": layer}},
                         {"type": "object", "additionalProperties": False, "required": ["op", "x", "y", "width", "height"],
-                         "properties": {"op": {"const": "rectangle"}, "x": number, "y": number,
-                                        "width": {"type": "number", "exclusiveMinimum": 0, "maximum": MAX_COORD},
-                                        "height": {"type": "number", "exclusiveMinimum": 0, "maximum": MAX_COORD}, "layer": layer}},
+                         "properties": {"op": kind("rectangle"), "x": number, "y": number,
+                                        "width": positive(MAX_COORD), "height": positive(MAX_COORD), "layer": layer}},
                         {"type": "object", "additionalProperties": False, "required": ["op", "cx", "cy", "radius"],
-                         "properties": {"op": {"const": "circle"}, "cx": number, "cy": number,
-                                        "radius": {"type": "number", "exclusiveMinimum": 0, "maximum": MAX_COORD}, "layer": layer}},
+                         "properties": {"op": kind("circle"), "cx": number, "cy": number,
+                                        "radius": positive(MAX_COORD), "layer": layer}},
                         {"type": "object", "additionalProperties": False, "required": ["op", "points"],
-                         "properties": {"op": {"const": "polyline"}, "points": {"type": "array", "minItems": 2, "maxItems": MAX_POINTS, "items": point},
+                         "properties": {"op": kind("polyline"),
+                                        "points": {"type": "array", "minItems": 2, "maxItems": MAX_POINTS, "items": point},
                                         "closed": {"type": "boolean"}, "layer": layer}},
                         {"type": "object", "additionalProperties": False, "required": ["op", "x", "y", "value"],
-                         "properties": {"op": {"const": "text"}, "x": number, "y": number,
+                         "properties": {"op": kind("text"), "x": number, "y": number,
                                         "value": {"type": "string", "minLength": 1, "maxLength": MAX_TEXT},
-                                        "height": {"type": "number", "exclusiveMinimum": 0, "maximum": MAX_COORD},
+                                        "height": positive(MAX_COORD),
                                         "rotation": {"type": "number", "minimum": -360, "maximum": 360}, "layer": layer}},
                         {"type": "object", "additionalProperties": False, "required": ["op", "name", "x", "y"],
-                         "properties": {"op": {"const": "symbol"}, "name": {"type": "string", "pattern": SCHEMA_SYMBOL_PATTERN},
-                                        "x": number, "y": number,
-                                        "scale": {"type": "number", "exclusiveMinimum": 0, "maximum": 1000},
+                         "properties": {"op": kind("symbol"), "name": symbol, "x": number, "y": number,
+                                        "scale": positive(1000),
                                         "rotation": {"type": "number", "minimum": -360, "maximum": 360}, "layer": layer}},
                     ]
                 },
             },
         },
     }
+    if plain:
+        return document
+    return {"$schema": "https://json-schema.org/draft/2020-12/schema", "title": "cadai drawing spec", **document}
 
-
-def schema_patterns(node: Any | None = None) -> list[str]:
+def schema_patterns(node: Any | None = None, *, profile: str = "full") -> list[str]:
     """Every ``pattern`` string in the model-facing schema, in document order.
 
     ``cadai probe`` uses this to prove the schema a server receives is
@@ -370,5 +412,5 @@ def schema_patterns(node: Any | None = None) -> list[str]:
             for child in value:
                 walk(child)
 
-    walk(schema() if node is None else node)
+    walk(schema(profile) if node is None else node)
     return found
