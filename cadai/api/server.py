@@ -301,10 +301,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 raise ApiError(f"nothing to print: {exc}", 409) from exc
             auto = (query.get("auto") or ["1"])[0] not in ("0", "false", "no")
-            # The drawing is an image element rather than inline markup: browsers
-            # print a sized image reliably, and the page stays drawing-only.
-            page_html = print_page(f"/api/jobs/{job_id}/export/svg?sheet=1", page,
-                                   title=str(status.get("title") or job_id), units=units,
+            page_html = print_page(_svg, page, title=str(status.get("title") or job_id), units=units,
                                    auto_print=auto)
             self._send(200, page_html.encode("utf-8"), "text/html; charset=utf-8")
             self.manager.log.event("export", "print page served", job_id=job_id, page_mm=page.get("width_mm"))

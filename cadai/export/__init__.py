@@ -7,10 +7,11 @@ Four exports exist, and each one says exactly what it is:
 * **DXF** - an editable CAD file built from the drawing's own spec with the DXF
   R12 writer. Geometry is exact; DXF R12 is an ANSI-era format, so non-Latin
   label text depends on the viewer accepting UTF-8.
-* **PDF** - not offered. A drawing-only print page was built and sized in
-  millimetres, but the drawing did not paint on it in testing: the printed page
-  came out blank. Shipping a button that produces an empty page is worse than not
-  offering the format, so PDF is absent until the cause is found.
+* **PDF** - the browser's own print pipeline on a drawing-only page whose
+  ``@page`` size is the sheet's size, so "Save as PDF" produces one page of that
+  size with no application chrome. It runs entirely on this machine: no PDF
+  library, no network, no service. (The drawing once printed blank because the
+  SVG's viewBox had a negative origin; see :func:`cadai.backends.svg_backend.render_svg`.)
 * **PNG** - the browser rasterising the same SVG at twice its pixel size.
 
 There is no DGN writer in this build, so no export here claims to be a
@@ -35,6 +36,16 @@ from ..specification import UNITS_TO_MM, Spec, SpecError
 # a page-size convention, and every surface that shows it says so.
 UNITLESS_MM_PER_UNIT = 1.0
 MAX_PAGE_MM = 5000.0
+# The drawing is printed inside a small margin. Without it the sheet's own frame
+# lands exactly on the viewBox edge and is clipped in half: on the printed page a
+# 0.3 mm line then shows as a fraction of a pixel and the page looks blank. The
+# drawing keeps its size; only the paper is slightly larger than the sheet.
+PRINT_MARGIN_MM = 2.0
+# Chrome's print path needs slack between the content box and the paper: a page
+# whose size equals the content size prints an empty sheet (measured at 184x124,
+# 184.5x124.5 and 185x125 mm; 186x126 printed the drawing). The paper is therefore
+# a little larger than the drawing, which keeps the drawing itself at 1:1.
+PAPER_SLACK_MM = 2.0
 
 
 def _factor(units: str) -> tuple[float, bool]:
@@ -102,12 +113,16 @@ def formats(job_id: str, job_dir: Path, *, units: str, library: Mapping[str, Any
          "available": bool(spec is not None and has_geometry),
          "note": "editable CAD (DXF R12) built from this drawing's spec; geometry is exact, "
                  "non-Latin label text depends on the viewer accepting UTF-8"},
+        {"id": "pdf", "label": "PDF", "how": "print", "kind": "print",
+         "available": bool(has_geometry),
+         "note": "opens a drawing-only print page sized to the sheet; choose Save as PDF in the browser "
+                 "dialog. Runs offline, no PDF library"},
         {"id": "png", "label": "PNG", "how": "browser", "kind": "raster",
          "available": bool(preview and has_geometry),
          "note": "the browser rasterises this sheet at 2x; not a CAD format"},
     ]
     notes = ["no DGN is written by this build: MicroStation output stays the V8i backend's own job",
-             "no PDF export in this build: the print page drew a blank sheet, so it is not offered"]
+             "the PDF page is the sheet's own size; a viewer or printer that scales to fit will change that"]
     if not page["exact"]:
         notes.append(f"units are {units or 'unitless'}, so the page is sized at 1 unit = 1 mm as a printing "
                      "convention, not a real-world measurement")
@@ -124,17 +139,35 @@ def print_svg(job_dir: Path, *, units: str, library: Mapping[str, Any] | None = 
     if bounds is None:
         raise SpecError("this job has no geometry to print")
     page = page_mm(bounds, units)
-    svg = render_svg(primitives, title=title or Path(job_dir).name, units=units, box=bounds, pad_ratio=0.0,
-                     size_mm=(page["width_mm"], page["height_mm"]))
-    return svg, {**page, "basis": basis}
+    factor, _real = _factor(units)
+    # The margin goes inside the drawing's own viewBox, not only around the paper:
+    # a frame that sits exactly on the viewBox edge is clipped in half and prints as
+    # a fraction of a pixel, which is what made this page look blank.
+    margin_units = PRINT_MARGIN_MM / factor
+    expanded = (bounds[0] - margin_units, bounds[1] - margin_units,
+                bounds[2] + margin_units, bounds[3] + margin_units)
+    drawing_width = round(page["width_mm"] + 2 * PRINT_MARGIN_MM, 2)
+    drawing_height = round(page["height_mm"] + 2 * PRINT_MARGIN_MM, 2)
+    paper_width = round(drawing_width + 2 * PAPER_SLACK_MM, 2)
+    paper_height = round(drawing_height + 2 * PAPER_SLACK_MM, 2)
+    svg = render_svg(primitives, title=title or Path(job_dir).name, units=units, box=expanded, pad_ratio=0.0,
+                     size_mm=(drawing_width, drawing_height))
+    return svg, {**page, "basis": basis, "paper_width_mm": paper_width,
+                 "paper_height_mm": paper_height, "margin_mm": PRINT_MARGIN_MM,
+                 "drawing_width_mm": drawing_width, "drawing_height_mm": drawing_height}
 
 
-def print_page(svg_url: str, page: Mapping[str, Any], *, title: str, units: str,
+def print_page(svg: str, page: Mapping[str, Any], *, title: str, units: str,
                auto_print: bool = True) -> str:
     """A drawing-only page whose paper size is the sheet's own size."""
     width = page.get("width_mm") or 0.0
     height = page.get("height_mm") or 0.0
-    scale_note = (f"Sheet {width} x {height} mm - printed at 100%, drawing only."
+    paper_width = page.get("paper_width_mm") or width
+    paper_height = page.get("paper_height_mm") or height
+    margin = page.get("margin_mm") or 0.0
+    slack = PAPER_SLACK_MM
+    scale_note = (f"Sheet {width} x {height} mm at 1:1 inside a {margin} mm margin (paper "
+                  f"{paper_width} x {paper_height} mm), drawing only."
                   if page.get("exact") else
                   f"Page {width} x {height} mm at 1 unit = 1 mm - the drawing is unitless, so this is a "
                   "printing convention, not a real measurement.")
@@ -147,14 +180,14 @@ def print_page(svg_url: str, page: Mapping[str, Any], *, title: str, units: str,
 <meta charset="utf-8">
 <title>{html.escape(title or 'cadai drawing')}</title>
 <style>
-  @page {{ size: {width}mm {height}mm; margin: 0; }}
+  @page {{ size: {paper_width}mm {paper_height}mm; margin: 0; }}
   html, body {{ margin: 0; padding: 0; background: #fff; }}
+
   body {{ font: 12px/1.5 "Segoe UI", system-ui, sans-serif; color: #111; }}
   .bar {{ display: flex; gap: 12px; align-items: center; padding: 8px 12px; border-bottom: 1px solid #ddd; }}
   .bar button {{ font: inherit; padding: 6px 12px; border: 1px solid #333; border-radius: 6px;
                  background: #fff; cursor: pointer; }}
   .bar span {{ color: #555; }}
-  .sheet {{ margin: 0; }}
   .sheet svg {{ display: block; }}
   @media print {{ .bar {{ display: none; }} body {{ background: #fff; }} .sheet {{ margin: 0; }} }}
 </style>
@@ -165,8 +198,7 @@ def print_page(svg_url: str, page: Mapping[str, Any], *, title: str, units: str,
   <span>{html.escape(scale_note)} Units: {html.escape(str(units or 'unitless'))}. No app chrome is printed.</span>
 </div>
 <div class="sheet">
-<img src="{html.escape(svg_url)}" alt="{html.escape(title or 'drawing')}"
-     style="display:block;width:{width}mm;height:{height}mm">
+{svg}
 </div>
 {trigger}
 </body>

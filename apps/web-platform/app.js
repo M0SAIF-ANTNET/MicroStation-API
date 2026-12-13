@@ -15,6 +15,9 @@ function setView(view) {
   if (state.view === "workspace") setTimeout(fitView, 30);
 }
 $("view-toggle").addEventListener("click", () => {
+  // A deliberate choice by the person using the page. The initial render at the
+  // end of startup must not undo it.
+  state.manualView = true;
   setView(state.view === "start" ? "workspace" : "start");
 });
 
@@ -363,7 +366,7 @@ async function pollJob(jobId) {
 // -- exports -----------------------------------------------------------
 async function loadExports(jobId) {
   state.formats = null;
-  ["exp-svg", "exp-dxf", "exp-png"].forEach((id) => { $(id).disabled = true; });
+  ["exp-svg", "exp-dxf", "exp-pdf", "exp-png"].forEach((id) => { $(id).disabled = true; });
   $("export-note").textContent = "";
   if (!jobId) return;
   try {
@@ -372,11 +375,12 @@ async function loadExports(jobId) {
     const byId = Object.fromEntries((data.formats || []).map((row) => [row.id, row]));
     $("exp-svg").disabled = !(byId.svg && byId.svg.available);
     $("exp-dxf").disabled = !(byId.dxf && byId.dxf.available);
+    $("exp-pdf").disabled = !(byId.pdf && byId.pdf.available);
     $("exp-png").disabled = !(byId.png && byId.png.available);
     const page = data.page || {};
     $("export-note").textContent = page.width_mm
-      ? `Exports: SVG and DXF are files of this drawing (sheet ${page.width_mm} x ${page.height_mm} mm); ` +
-        `PNG is a browser render. No PDF export in this build. ` +
+      ? `Exports: SVG and DXF are files of this drawing; PDF opens a drawing-only print page at ` +
+        `${page.width_mm} x ${page.height_mm} mm (choose Save as PDF, no scaling); PNG is a browser render. ` +
         (byId.dxf && byId.dxf.available ? "" : "No DXF: this job has no drawing spec. ")
         + "No DGN is written by this build."
       : "Exports: nothing to export yet.";
@@ -402,6 +406,16 @@ $("exp-dxf").addEventListener("click", () => {
   if (!state.job) return;
   download(`/api/jobs/${encodeURIComponent(state.job.job_id)}/export/dxf`);
   setStatus("status", "DXF download started (built from this drawing's spec).", "ok");
+});
+$("exp-pdf").addEventListener("click", () => {
+  if (!state.job) return;
+  const url = `/api/jobs/${encodeURIComponent(state.job.job_id)}/export/print?auto=1`;
+  const opened = window.open(url, "_blank");
+  if (!opened) {
+    setStatus("status", "The print page was blocked. Allow pop-ups for 127.0.0.1, then try PDF again.", "warn");
+    return;
+  }
+  setStatus("status", "Print page opened: drawing only, at the sheet's size. Choose Save as PDF.", "ok");
 });
 $("exp-png").addEventListener("click", async () => {
   if (!state.job) return;
@@ -988,7 +1002,7 @@ async function loadLog(jobId) {
   await loadHistory();
   await loadLibrary();
   renderSections();
-  setView("start");
+  setView(state.manualView ? state.view : "start");
   startTicker();
   try {
     const catalog = await api("/api/learning?limit=30");

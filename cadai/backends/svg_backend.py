@@ -50,14 +50,23 @@ def render_svg(primitives: list[dict], *, title: str = "drawing", units: str = "
     height = (max_y - min_y) + 2 * pad
     size_attr = (f'width="{size_mm[0]:.3f}mm" height="{size_mm[1]:.3f}mm"' if size_mm else
                  f'width="900" height="{max(120, int(900 * height / max(width, 1e-6)))}"')
+    # The drawing's y axis points up, so geometry is emitted with y negated. The
+    # viewBox therefore has to start above the drawing, at a negative y. Chrome
+    # paints nothing at all for an inline SVG with a negative viewBox origin when
+    # it is printed (measured: 0 dark pixels on the page and in the PDF, while the
+    # same drawing with a 0,0 origin prints fine). So the content is translated
+    # into a 0,0 box instead: same pixels on screen, and it prints.
+    shift_x = -(min_x - pad)
+    shift_y = (max_y + pad)
     parts = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         # direction="ltr" is not cosmetic. This preview is inlined into a
         # right-to-left page, and an inherited rtl direction anchors SVG text at its
         # right edge: every label shifts left and is cut at the sheet edge.
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{min_x - pad:.6f} {-max_y - pad:.6f} {width:.6f} {height:.6f}" '
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width:.6f} {height:.6f}" '
         f'{size_attr} direction="ltr" role="img">',
         f"<title>{escape(title)}</title>",
+        f'<g transform="translate({shift_x:.6f} {shift_y:.6f})">',
         '<rect x="{:.6f}" y="{:.6f}" width="{:.6f}" height="{:.6f}" fill="#ffffff"/>'.format(
             min_x - pad, -max_y - pad, width, height),
     ]
@@ -102,6 +111,7 @@ def render_svg(primitives: list[dict], *, title: str = "drawing", units: str = "
                 f'font-family="monospace" text-anchor="start" fill="{colour}"{transform}>'
                 f'{escape(str(prim["value"]))}</text>'
             )
+    parts.append("</g>")
     parts.append("</svg>")
     parts.append(f"<!-- units: {escape(units)}; primitives: {len(primitives)} -->")
     return "\n".join(parts) + "\n"

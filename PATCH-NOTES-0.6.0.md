@@ -53,6 +53,12 @@ which resource it waits for and how many jobs are ahead. The page polls every jo
 not just the selected one, and each row shows state, elapsed time, queue reason and
 a progress bar.
 
+## Scrolling
+The start view is an ordinary scrolling page: on a short window you can reach the
+Run button and the folds below it (verified by scrolling in the browser). In the
+workspace each column scrolls inside itself - the jobs rail, and the Draw panel so
+its lower controls are reachable - instead of the page hiding the overflow.
+
 ## Progress is measured, never invented
 A queued job shows "waiting" and no percentage. A running project shows sections
 finished out of sections planned (for example 3/5), then composing, then writing the
@@ -65,12 +71,23 @@ built from the drawing's own spec, DXF R12); PNG is the browser rasterising the 
 sheet at 2x. No DGN is written by this build, and a unitless drawing says on the page
 that its size is a printing convention.
 
-PDF is **not offered in this build**. A drawing-only print page was built and its
-paper size was correct in millimetres, but the drawing did not paint on it: the
-printed page came out blank, twice, with two different embeds. There is no PDF
-button and no "print at 100%" help anywhere, because a control that produces an
-empty page is worse than an absent one. SVG and DXF cover the same drawing until
-the cause is found.
+PDF is offered, and it prints the drawing. Two things were wrong, and both are
+fixed:
+
+1. The SVG's viewBox had a negative origin (the drawing's y axis points up), and
+   Chrome paints nothing for that in print. The renderer now translates the
+   drawing into a box that starts at 0,0.
+2. The print page was exactly the drawing's size. A page whose content box equals
+   the drawing prints an empty sheet: measured blank at 184x124, 184.5x124.5 and
+   185x125 mm, and only the drawing appeared once the paper was larger. The paper
+   is now the sheet plus a 2 mm drawing margin and 2 mm of paper slack, so the
+   drawing still prints at 1:1 and the page states that.
+
+`python3 scripts/verify_pdf.py` prints a real PDF, renders page one back to pixels
+and fails if the page is blank (it counts dark pixels inside the page, not just the
+page size). It currently reports 7252 dark pixels on a 180x120 mm sheet at
+533x363 pt, and the rendered page shows the frame, the label, the circle and the
+diagonal.
 
 ## More providers, still no arbitrary URL
 The provider catalog now has seven fixed destinations - OpenAI, OpenRouter, Groq,

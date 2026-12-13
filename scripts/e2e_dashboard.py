@@ -253,14 +253,28 @@ def main() -> int:
             "fetch('/api/jobs/' + state.job.job_id + '/export/formats').then(r => r.json())",
             await_promise=True)
         check("the export control offers only verified formats",
-              [row["id"] for row in formats["formats"]] == ["svg", "dxf", "png"])
+              [row["id"] for row in formats["formats"]] == ["svg", "dxf", "pdf", "png"])
         check("the page states the print size in millimetres",
               "mm" in (browser.evaluate("document.getElementById('export-note').textContent") or ""),
               browser.evaluate("document.getElementById('export-note').textContent")[:160])
-        check("no DGN and no PDF button", browser.evaluate(
-            "!document.getElementById('exp-dgn') && !document.getElementById('exp-pdf')"))
+        check("no DGN button", browser.evaluate("!document.getElementById('exp-dgn')"))
+        check("the PDF button is enabled for a finished drawing",
+              browser.evaluate("!document.getElementById('exp-pdf').disabled"))
         check("the export buttons are enabled for a finished drawing",
               browser.evaluate("!document.getElementById('exp-svg').disabled"))
+
+        job_id = browser.evaluate("state.job.job_id")
+        browser.goto(f"{base}/api/jobs/{job_id}/export/print?auto=0")
+        body_text = browser.evaluate("document.body.innerText")
+        page_rule = browser.evaluate(
+            "[...document.styleSheets].flatMap(s => [...s.cssRules]).map(r => r.cssText)"
+            ".filter(t => t.startsWith('@page')).join(' ')")
+        has_svg = browser.evaluate("!!document.querySelector('.sheet svg')")
+        check("the print page is the drawing only", has_svg is True and "inspector" not in body_text)
+        check("the print page sets a paper size in millimetres", "mm" in (page_rule or ""), page_rule)
+        check("the print page states the drawing prints at 1:1",
+              "1:1" in (browser.evaluate("document.querySelector('.bar span').textContent") or ""))
+        browser.screenshot(str(SHOTS / "05-print-page.png"))
 
         # settings: provider catalog with model examples, and the demo folders
         browser.goto(base + "/")
@@ -276,6 +290,65 @@ def main() -> int:
               len(browser.evaluate("[...document.getElementById('provider-models').options].map(o => o.value)")) >= 3)
         browser.screenshot(str(SHOTS / "06-provider-settings.png"))
         browser.evaluate("document.getElementById('settings').close()")
+
+        # scrolling: a short window in the start view, and an overflowing rail
+        browser.goto(base + "/")
+        browser.wait_for("document.getElementById('version').textContent.startsWith('v')", timeout=20)
+        # The page settles in the start view after its first loads; wait for that
+        # before switching, or the switch is overwritten by the initial render.
+        browser.wait_for("!!document.querySelector('#start-jobs .start-job')", timeout=20)
+        # Startup finishes with its own view decision; wait for it, then the page
+        # is stable and a click means what it says.
+        # loadLibrary is the last load before startup settles the view, so its
+        # output is the signal that the page is done deciding for itself.
+        browser.wait_for("document.getElementById('ref-limits').textContent.length > 0", timeout=20)
+        time.sleep(0.6)
+        browser.call("Emulation.setDeviceMetricsOverride", width=1024, height=560, deviceScaleFactor=1,
+                     mobile=False)
+        time.sleep(0.5)
+        can_scroll = browser.evaluate("document.documentElement.scrollHeight > window.innerHeight")
+        browser.call("Input.dispatchMouseEvent", type="mouseWheel", x=500, y=400, deltaX=0, deltaY=600)
+        time.sleep(0.4)
+        moved = browser.evaluate("window.scrollY")
+        check("the start view scrolls when the window is short", can_scroll and moved > 0,
+              f"scrollHeight>innerHeight={can_scroll} scrollY={moved}")
+        browser.screenshot(str(SHOTS / "08-short-window-scrolled.png"))
+        browser.call("Emulation.clearDeviceMetricsOverride")
+
+        browser.evaluate("document.getElementById('view-toggle').click()")
+        browser.wait_for("document.body.dataset.view === 'workspace'", timeout=10)
+        browser.wait_for("document.querySelector('.rail').clientHeight > 0", timeout=10)
+        browser.call("Emulation.setDeviceMetricsOverride", width=1600, height=620, deviceScaleFactor=1,
+                     mobile=False)
+        time.sleep(0.8)
+        rail_scrollable = browser.evaluate(
+            "(() => { const rail = document.querySelector('.rail');"
+            " return rail.scrollHeight > rail.clientHeight; })()")
+        browser.call("Input.dispatchMouseEvent", type="mouseMoved", x=120, y=400, button="none")
+        browser.call("Input.dispatchMouseEvent", type="mouseWheel", x=120, y=400, deltaX=0, deltaY=400,
+                     button="none", modifiers=0)
+        time.sleep(0.5)
+        rail_top = browser.evaluate("document.querySelector('.rail').scrollTop")
+        check("the jobs rail scrolls inside the workspace", rail_scrollable and rail_top > 0,
+              f"scrollable={rail_scrollable} scrollTop={rail_top}")
+        browser.evaluate("document.getElementById('advanced-fold').open = true")
+        time.sleep(0.4)
+        browser.call("Emulation.setDeviceMetricsOverride", width=1000, height=520, deviceScaleFactor=1,
+                     mobile=False)
+        time.sleep(0.6)
+        pane_scrollable = browser.evaluate(
+            "(() => { const pane = document.querySelector('#pane-draw');"
+            " return { scroll: pane.scrollHeight > pane.clientHeight,"
+            " overflow: getComputedStyle(pane).overflowY }; })()")
+        check("the draw panel can scroll to its lower controls",
+              pane_scrollable["scroll"] is True and pane_scrollable["overflow"] in ("auto", "scroll"),
+              str(pane_scrollable))
+        pane_moved = browser.evaluate(
+            "(() => { const pane = document.querySelector('#pane-draw');"
+            " pane.scrollTop = pane.scrollHeight; return pane.scrollTop; })()")
+        check("the lower controls are reachable by scrolling the panel", pane_moved > 0, str(pane_moved))
+        browser.call("Emulation.clearDeviceMetricsOverride")
+        browser.screenshot(str(SHOTS / "09-workspace-scrolled.png"))
 
         # narrow layout
         browser.call("Emulation.setDeviceMetricsOverride", width=1024, height=900, deviceScaleFactor=1,

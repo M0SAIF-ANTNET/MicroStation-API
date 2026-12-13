@@ -64,12 +64,10 @@ class DashboardLanguageTests(unittest.TestCase):
 
     def test_the_export_control_offers_only_real_formats(self):
         html = (WEB / "index.html").read_text(encoding="utf-8")
-        for control in ("exp-svg", "exp-dxf", "exp-png"):
+        for control in ("exp-svg", "exp-dxf", "exp-pdf", "exp-png"):
             self.assertIn(f'id="{control}"', html)
-        # No PDF button while the print page renders blank, and no DGN writer.
-        self.assertNotIn("exp-pdf", html)
+        # No DGN writer exists, so no DGN control.
         self.assertNotIn("exp-dgn", html)
-        self.assertNotIn("Save as PDF", html)
 
 
 class ArabicPromptTests(unittest.TestCase):
