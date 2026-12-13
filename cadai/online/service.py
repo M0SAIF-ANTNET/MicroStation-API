@@ -205,6 +205,7 @@ class OnlineService:
             {"id": section["id"], "title": section["title"]}, policy=session_policy, units=project.get("units") or "unitless",
             sources=section.get("sources") or [], contents=self._contents(job_dir),
             conventions=learning.get("online_conventions") or [], section_text=brief.section_text(draft),
+            response_format=session_policy.response_format,
         )
         record_path = self._record_path(job_dir, section_id)
         request_id = "req-" + _sha(f"{job_id}:{section_id}:{payload.digest}:{payload.body!r}")[:16]

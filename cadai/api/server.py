@@ -34,7 +34,8 @@ from .. import __version__
 from ..backends import describe_backends
 from ..demo_projects import DemoError, listing as demo_listing
 from ..demo_projects import run as demo_run
-from ..executor import JobPool
+from ..executor import JobPool, normalise_limits
+from ..export import dxf_path, formats as export_formats, print_page, print_svg, spec_primitives
 from ..history import CompanyArchive
 from ..intake import run_intake
 from ..intake.brief import ProjectBrief
@@ -54,6 +55,8 @@ from ..runlog import RunLog
 from ..specification import UNITS, schema
 
 MAX_BODY = 2 * 1024 * 1024
+MAX_PROMPT_CHARS = 4000
+MAX_INTAKE_FOLDERS = 4
 JOB_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\Z")
 SECTION_RE = re.compile(r"[A-Za-z0-9_\-\u0600-\u06FF]{1,64}\Z")
 CONTENT_TYPES = {".svg": "image/svg+xml", ".json": "application/json", ".dgn": "application/octet-stream",
@@ -278,6 +281,65 @@ class Handler(BaseHTTPRequestHandler):
                                       "mode": self.online.state()["mode"]}
         return status
 
+    # -- export --------------------------------------------------------
+    def _export(self, job_id: str, what: str, query: dict) -> None:
+        """Serve the exports this build really produces. Nothing here invents a format."""
+        if not JOB_RE.match(job_id):
+            raise ApiError("bad job id", 400)
+        job_dir = Path(self.manager.jobs_root) / job_id
+        status = self.manager.get(job_id)
+        if status is None or not job_dir.is_dir():
+            raise ApiError("job not found", 404)
+        units = str(status.get("units") or "unitless")
+        if what == "formats":
+            self._json(200, export_formats(job_id, job_dir, units=units, library=self.manager.library))
+            return
+        if what == "print":
+            try:
+                _svg, page = print_svg(job_dir, units=units, library=self.manager.library,
+                                       title=str(status.get("title") or job_id))
+            except Exception as exc:
+                raise ApiError(f"nothing to print: {exc}", 409) from exc
+            auto = (query.get("auto") or ["1"])[0] not in ("0", "false", "no")
+            # The drawing is an image element rather than inline markup: browsers
+            # print a sized image reliably, and the page stays drawing-only.
+            page_html = print_page(f"/api/jobs/{job_id}/export/svg?sheet=1", page,
+                                   title=str(status.get("title") or job_id), units=units,
+                                   auto_print=auto)
+            self._send(200, page_html.encode("utf-8"), "text/html; charset=utf-8")
+            self.manager.log.event("export", "print page served", job_id=job_id, page_mm=page.get("width_mm"))
+            return
+        if what == "svg":
+            if (query.get("sheet") or ["0"])[0] in ("1", "true", "yes"):
+                # The exact sheet-sized drawing the print page embeds.
+                try:
+                    svg, _page = print_svg(job_dir, units=units, library=self.manager.library,
+                                           title=str(status.get("title") or job_id))
+                except Exception as exc:
+                    raise ApiError(f"nothing to print: {exc}", 409) from exc
+                self._send(200, svg.encode("utf-8"), "image/svg+xml; charset=utf-8")
+                return
+            source = self.manager.preview(job_id)
+            if source is None:
+                raise ApiError("this job has no preview to export", 404)
+            self._send(200, source.read_bytes(), "image/svg+xml; charset=utf-8",
+                       {"Content-Disposition": f'attachment; filename="{job_id}.svg"'})
+            return
+        if what == "dxf":
+            spec, primitives = spec_primitives(job_dir, self.manager.library)
+            if spec is None or not primitives:
+                raise ApiError("this job has no drawing spec, so no DXF can be built from it", 409)
+            try:
+                target = dxf_path(job_dir, spec=spec, primitives=primitives, log=self.manager.log)
+            except Exception as exc:
+                raise ApiError(f"the DXF writer failed: {exc}", 500) from exc
+            self._send(200, target.read_bytes(), "application/dxf",
+                       {"Content-Disposition": f'attachment; filename="{job_id}.dxf"'})
+            self.manager.log.event("export", "dxf exported from the job spec", job_id=job_id,
+                                   bytes=target.stat().st_size)
+            return
+        raise ApiError("unknown export format", 404)
+
     # -- GET -----------------------------------------------------------
     def _api_get(self, path: str, query: dict) -> None:
         if path == "/api/health":
@@ -285,6 +347,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"status": "ok", "version": __version__, "network": guard_status(),
                              "backends": describe_backends(), "storage": self.manager.store_stats(),
                              "pool": self.pool.stats(),
+                             "limits": normalise_limits(self.config.get("api.limits")),
                              "online": {"mode": online["mode"], "send_path": online["send_path"]["available"],
                                         "provider": online["provider"]["provider"],
                                         "key_configured": online["provider"]["key_configured"]},
@@ -303,8 +366,17 @@ class Handler(BaseHTTPRequestHandler):
             limit = int((query.get("limit") or ["12"])[0])
             jobs = []
             for row in self.manager.list(limit):
-                jobs.append({key: row.get(key) for key in ("job_id", "state", "stage", "backend", "planner", "title",
-                                                           "created_at", "kind", "queue", "routing_summary")})
+                info = self.pool.info(row.get("job_id") or "")
+                queue = {**dict(row.get("queue") or {}), **info}
+                jobs.append({"job_id": row.get("job_id"), "state": row.get("state"), "stage": row.get("stage"),
+                             "backend": row.get("backend"), "planner": row.get("planner"),
+                             "title": row.get("title"), "created_at": row.get("created_at"),
+                             "kind": row.get("kind"), "queue": queue,
+                             "routing_summary": row.get("routing_summary"),
+                             "sections": len(row.get("sections") or []),
+                             "sections_skipped": len(row.get("sections_skipped") or []),
+                             "progress": row.get("progress") or {},
+                             "error": row.get("error")})
             self._json(200, {"jobs": jobs})
             return
         if path.startswith("/api/jobs/"):
@@ -323,6 +395,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not path_obj.is_file():
                     raise ApiError("no preview for this section", 404)
                 self._send(200, path_obj.read_bytes(), "image/svg+xml; charset=utf-8")
+                return
+            if tail == "export" and len(rest) >= 3:
+                self._export(job_id, rest[2], query)
                 return
             if tail == "preview":
                 path_obj = self.manager.preview(job_id)
@@ -346,8 +421,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/model/probe":
             model = (query.get("model") or [""])[0].strip()
             local = self.config.get("network.local_model") or {}
+            deadline = int(self.config.get("planner.timeout", 120) or 120)
             planner = OllamaPlanner(host=local.get("host", "127.0.0.1"), port=int(local.get("port", 11434)),
-                                    model=model, timeout=int(self.config.get("planner.timeout", 120)))
+                                    model=model, timeout=deadline)
             wait = int((query.get("timeout") or ["45"])[0])
             self._json(200, planner.probe(model=model, timeout=max(5, min(wait, 120))))
             return
@@ -408,8 +484,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(str(exc)) from exc
             if not request.prompt and request.spec is None:
                 raise ApiError("send a prompt or a spec")
-            if request.prompt and len(request.prompt) > 4000:
-                raise ApiError("prompt must be 4000 characters or fewer")
+            if request.prompt and len(request.prompt) > MAX_PROMPT_CHARS:
+                raise ApiError(
+                    f"a single request is limited to {MAX_PROMPT_CHARS} characters (this one is "
+                    f"{len(request.prompt)}). Nothing is trimmed: split it, or put the text in a folder and "
+                    "run it as a project so each section gets its own call.")
             status = self.manager.submit_async(request, self.pool) if wants_async else self.manager.submit(request)
             self._json(202 if wants_async else (200 if status["state"] in ("succeeded", "planned") else 422), status)
             return
@@ -522,28 +601,64 @@ class Handler(BaseHTTPRequestHandler):
     # -- project actions -----------------------------------------------
     def _intake(self) -> dict:
         payload = self._read_json()
-        raw_path = str(payload.get("path") or "").strip()
-        if not raw_path:
+        # A folder may be named by path, and several folders may be named at once.
+        # Every one of them has to sit inside an approved root, and the intake
+        # limits are a single budget shared by all of them.
+        raw_paths = [str(item).strip() for item in (payload.get("paths") or []) if str(item).strip()]
+        if not raw_paths and str(payload.get("path") or "").strip():
+            raw_paths = [str(payload.get("path")).strip()]
+        if not raw_paths:
             raise ApiError("give the path of a folder inside an approved root")
+        if len(raw_paths) > MAX_INTAKE_FOLDERS:
+            raise ApiError(f"at most {MAX_INTAKE_FOLDERS} folders per project; {len(raw_paths)} were given. "
+                           "The intake budget is shared, so more folders means less of each.", 400)
         approved = self._approved_roots()
-        root, real = approved.locate(raw_path)
-        if not real.is_dir():
-            raise ApiError(f"{real} is not a folder", 400)
+        entries: list[dict] = []
+        for raw_path in raw_paths:
+            root, real = approved.locate(raw_path)
+            if not real.is_dir():
+                raise ApiError(f"{real} is not a folder", 400)
+            entries.append({"label": root.label, "path": str(real)})
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         out_dir = Path(self.manager.jobs_root) / f"intake-{stamp}"
         limits = dict(self.config.get("intake.limits") or {})
-        manifest = run_intake([{"label": root.label, "path": str(real)}], limits=limits, out_dir=out_dir,
+        manifest = run_intake(entries, limits=limits, out_dir=out_dir,
                               title=str(payload.get("title") or ""))
         brief = manifest["brief"]
         self.manager.log.event("intake", "approved folder read", path=str(real), root=root.label,
                                files_read=len(manifest["sources"]))
-        return {"intake": str(out_dir), "root": {"label": root.label, "path": str(root.path)},
-                "folder": str(real), "files_listed": len(manifest["scan"]["files"]),
+        conflicts = self._source_conflicts(manifest["sources"])
+        return {"intake": str(out_dir), "folders": entries,
+                "root": {"label": entries[0]["label"], "path": entries[0]["path"]},
+                "folder": entries[0]["path"],
+                "conflicts": conflicts,
+                "files_listed": len(manifest["scan"]["files"]),
                 "files_read": len(manifest["sources"]), "skipped": manifest["scan"]["skipped"],
                 "title": brief["title"], "units": brief["units"], "requirements": len(brief["requirements"]),
                 "sections": [{"id": item["id"], "title": item["title"],
                               "requirements": len(item.get("requirement_ids") or [])} for item in brief["sections"]],
                 "errors": manifest["errors"][:10], "notes": brief["notes"], "limits": manifest["limits"]}
+
+    @staticmethod
+    def _source_conflicts(sources: list[dict]) -> list[dict]:
+        """The same relative file, from two folders, with different contents.
+
+        Nothing is merged and nothing is picked: both are reported so the engineer
+        decides. Identical duplicates are not a conflict.
+        """
+        seen: dict[str, list[dict]] = {}
+        for source in sources:
+            seen.setdefault(str(source.get("path") or ""), []).append(source)
+        conflicts: list[dict] = []
+        for rel, rows in seen.items():
+            digests = {str(row.get("sha256") or "") for row in rows}
+            if len(rows) > 1 and len(digests) > 1:
+                conflicts.append({"path": rel,
+                                  "roots": [str(row.get("root") or "") for row in rows],
+                                  "digests": sorted(digest[:12] for digest in digests),
+                                  "note": "the same relative file differs between folders; both were read, "
+                                          "nothing was chosen for you"})
+        return conflicts
 
     def _run_project(self, wants_async: bool) -> dict:
         payload = self._read_json()
@@ -576,6 +691,8 @@ class Handler(BaseHTTPRequestHandler):
             units=str(payload.get("units") or "") or None, backend=str(payload.get("backend") or "svg"),
             planner_names=planners, learning_ids=learning, dry_run=bool(payload.get("dry_run", True)),
             model=str(payload.get("model") or ""), async_run=wants_async,
+            prompt=str(payload.get("prompt") or ""),
+            timeout=int(payload.get("timeout") or 0),
             max_sections=int(payload["max_sections"]) if payload.get("max_sections") else None)
         return status if wants_async else self._job_status(status["job_id"])
 
@@ -610,7 +727,7 @@ def create_server(config, *, manager: JobManager | None = None, host: str | None
             f"refusing to bind {host}: the API is loopback-only. Set api.allow_remote and api.token "
             "in the config only if the company decides to expose it.")
     manager = manager or JobManager(config)
-    pool = pool or JobPool(max_workers=int(config.get("api.max_workers", 4) or 4), log=manager.log)
+    pool = pool or JobPool(limits=config.get("api.limits"), log=manager.log)
     session = ProviderSession()
     references = ReferenceLibrary(config)
     online = OnlineService(config, session=session, transport=online_transport, log=manager.log,

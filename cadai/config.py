@@ -70,7 +70,14 @@ DEFAULTS: dict[str, Any] = {
                     "max_file_bytes": 1048576, "max_total_bytes": 8388608, "max_depth": 4},
     },
     "logging": {"include_content": False, "max_bytes": 8388608},
-    "api": {"host": "127.0.0.1", "port": 8765, "max_workers": 4},
+    "api": {
+        "host": "127.0.0.1",
+        "port": 8765,
+        # How many jobs may run at once per scarce resource. Each resource has
+        # its own queue and its own workers, so a pile of local-model jobs never
+        # blocks a local drawing. Clamped to 1..8 by cadai.executor.
+        "limits": {"local": 2, "ollama": 1, "v8i": 1},
+    },
 }
 
 

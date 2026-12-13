@@ -59,7 +59,8 @@ def _section_fields(section: Any) -> tuple[str, str, list[str]]:
 
 def build_section_payload(section: Any, *, policy: OnlinePolicy, units: str = "unitless",
                           sources: Sequence[Mapping[str, Any]] = (), contents: Mapping[str, str] | None = None,
-                          conventions: Sequence[str] = (), section_text: str = "") -> Payload:
+                          conventions: Sequence[str] = (), section_text: str = "",
+                          response_format: str = "") -> Payload:
     """Build one section's request, refusing anything that is not public/synthetic."""
     policy.require_enabled()
     if units not in UNITS:
@@ -85,13 +86,22 @@ def build_section_payload(section: Any, *, policy: OnlinePolicy, units: str = "u
     user_lines.append(quoted[:4000])
     user_lines.append(">>>")
     user_lines.append('Return the drawing spec for this section only, or {"operations": []} if it cannot be drawn from that text.')
+    # Which structured-output mode this provider documents. The schema is in the
+    # system prompt either way, and the reply is validated locally, so a provider
+    # that only supports json_object still cannot produce an invalid drawing.
+    mode = str(response_format or "json_schema").strip().lower()
+    if mode == "json_object":
+        structured = {"type": "json_object"}
+    else:
+        mode = "json_schema"
+        structured = {"type": "json_schema",
+                      "json_schema": {"name": "cadai_section_spec", "schema": schema(), "strict": True}}
     body_dict = {
         "model": policy.model or "provider-default",
         "temperature": 0,
         "stream": False,
         "max_tokens": 2048,
-        "response_format": {"type": "json_schema",
-                            "json_schema": {"name": "cadai_section_spec", "schema": schema(), "strict": True}},
+        "response_format": structured,
         "messages": [{"role": "system", "content": SYSTEM_PROMPT},
                      {"role": "user", "content": "\n".join(user_lines)}],
     }
@@ -101,6 +111,7 @@ def build_section_payload(section: Any, *, policy: OnlinePolicy, units: str = "u
             f"the payload is {len(body)} bytes, over the {policy.max_payload_bytes} byte limit; narrow the section"
         )
     preview = {"section": section_id, "title": title, "sources": [dict(source) for source in sources][:10],
-               "message_chars": len(user_lines[-3]), "user_text": "\n".join(user_lines)[:MAX_PREVIEW_CHARS]}
+               "message_chars": len(user_lines[-3]), "response_format": mode,
+               "user_text": "\n".join(user_lines)[:MAX_PREVIEW_CHARS]}
     return Payload(url=url, host=host, model=body_dict["model"], body=body, digest=digest_bytes(body),
                    preview=preview, content_class=content_class)

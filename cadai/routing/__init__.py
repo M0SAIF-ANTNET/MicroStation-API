@@ -23,6 +23,7 @@ LOCAL_OK = "local_ok"
 ENGINE_UNSUPPORTED = "engine_unsupported"
 LOCAL_PLANNING_FAILURE = "local_planning_failure"
 LOCAL_UNAVAILABLE = "local_unavailable"
+LOCAL_TIMEOUT = "local_timeout"
 LOCAL_REFUSED = "local_refused"
 MISSING_INPUT = "missing_input"
 NOT_CONFIGURED = "not_configured"
@@ -36,6 +37,7 @@ REASONS = {
     ENGINE_UNSUPPORTED: "the drawing engine cannot draw this",
     LOCAL_PLANNING_FAILURE: "the local planner could not turn this text into a valid drawing",
     LOCAL_UNAVAILABLE: "the local model did not answer",
+    LOCAL_TIMEOUT: "the local model ran past its deadline",
     LOCAL_REFUSED: "the local model refused the request",
     MISSING_INPUT: "the approved text does not contain what is needed",
     NOT_CONFIGURED: "no planner was configured for this section",
@@ -103,6 +105,14 @@ def decide(failure: str, ctx: RouteContext) -> dict:
                        "choose a backend that supports it or simplify the section",
                 "blockers": [{"code": "engine_unsupported",
                               "text": "an engine limit is not a planning limit: nothing is sent"}]}
+    if reason == LOCAL_TIMEOUT:
+        return {**base, "action": RETRY_LOCAL, "routable": False,
+                "why": "the local model took the request and did not finish before the deadline. That is a slow "
+                       "run, not a missing service: raise planner.timeout (or the timeout on the request), use a "
+                       "smaller model, or run the work as a folder project so each section gets its own call. "
+                       "Nothing is sent to a provider on a timeout.",
+                "blockers": [{"code": "local_timeout",
+                              "text": "a timeout is never routed to a provider and is never retried automatically"}]}
     if reason == LOCAL_UNAVAILABLE:
         return {**base, "action": RETRY_LOCAL, "routable": False,
                 "why": "the local model did not answer. A network failure is never routed to a provider; "
@@ -144,6 +154,6 @@ def summary(decisions) -> dict:
 
 
 __all__ = ["RouteContext", "decide", "summary", "REASONS", "LOCAL_OK", "ENGINE_UNSUPPORTED",
-           "LOCAL_PLANNING_FAILURE", "LOCAL_UNAVAILABLE", "LOCAL_REFUSED", "MISSING_INPUT",
+           "LOCAL_PLANNING_FAILURE", "LOCAL_UNAVAILABLE", "LOCAL_TIMEOUT", "LOCAL_REFUSED", "MISSING_INPUT",
            "NOT_CONFIGURED", "CONTENT_PRIVATE", "APPROVAL_PENDING", "SENT", "SEND_FAILED",
            "NONE", "STOP", "RETRY_LOCAL", "NEEDS_INPUT", "OFFER_ONLINE"]

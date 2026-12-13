@@ -17,10 +17,10 @@ from ..intake.brief import ProjectBrief, SectionDraft
 from ..geometry import compile_spec
 from ..knowledge import apply_rules
 from ..backends.base import BackendError, CapabilityError
-from ..planner.base import Planner, PlannerError, PlannerRefused, PlannerUnavailable
+from ..planner.base import Planner, PlannerError, PlannerRefused, PlannerTimeout, PlannerUnavailable
 from ..planner.pipeline import PlannerPipeline
 from ..specification import Spec, SpecError
-from .section import SectionResult, instruction_prompt, op_budget, rules_prompt, section_sources
+from .section import MODEL_TEXT_LIMIT, SectionResult, instruction_prompt, op_budget, rules_prompt, section_sources
 
 
 SHAPE_WORDS = ("rectangle", "rect", "circle", "arc", "polyline", "line", "slot", "boss", "plate",
@@ -43,6 +43,9 @@ def _failure_code(exc: BaseException) -> str:
     """One stable word for why a planner could not draw a section."""
     if isinstance(exc, CapabilityError):
         return "engine_unsupported"
+    # A timeout is a slow run, not a missing service, so it gets its own word.
+    if isinstance(exc, PlannerTimeout):
+        return "local_timeout"
     if isinstance(exc, PlannerUnavailable):
         return "local_unavailable"
     if isinstance(exc, PlannerRefused):
@@ -132,6 +135,15 @@ class ProjectOrchestrator:
                 result.notes.append(last_error)
                 continue
             prompt = approved_text if name == "rule_based" else instruction_prompt(brief, section)
+            if name != "rule_based":
+                quoted = brief.section_text(section) or "\n".join(section.excerpt or [])
+                if len(quoted) > MODEL_TEXT_LIMIT:
+                    result.truncated = True
+                    note = (f"the approved text for this section is {len(quoted)} characters; the model saw the "
+                            f"first {MODEL_TEXT_LIMIT} only")
+                    result.notes.append(note)
+                    self._event("section", f"{section.id}: {note}", section=section.id, planner=name,
+                                level="warning")
             pipeline = PlannerPipeline(planner, rules=self._section_rules(), store=self.store,
                                        max_attempts=self.max_attempts, retrieval_results=self.retrieval_results,
                                        log=self.log, library=self.library)
@@ -168,7 +180,19 @@ class ProjectOrchestrator:
         return result
 
     def run(self, brief: ProjectBrief, *, planner_names: Sequence[str] | None = None,
-            sections: Sequence[SectionDraft] | None = None) -> list[SectionResult]:
+            sections: Sequence[SectionDraft] | None = None,
+            on_result: Any = None) -> list[SectionResult]:
+        """Plan every section in order, reporting each finished section to the caller.
+
+        ``on_result(index, total, result)`` lets the job write real progress: how
+        many sections are done out of how many, with no invented percentage.
+        """
         names = list(planner_names or ["rule_based"])
         chosen_sections = list(sections if sections is not None else brief.sections)
-        return [self.plan_section(brief, section, names) for section in chosen_sections]
+        results: list[SectionResult] = []
+        for index, section in enumerate(chosen_sections, start=1):
+            result = self.plan_section(brief, section, names)
+            results.append(result)
+            if on_result is not None:
+                on_result(index, len(chosen_sections), result)
+        return results

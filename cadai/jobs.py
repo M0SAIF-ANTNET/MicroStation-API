@@ -53,6 +53,10 @@ class JobRequest:
     title: str = ""
     dry_run: bool = False
     meta: dict = field(default_factory=dict)
+    # A per-request deadline in seconds for the local model. 0 means "use
+    # planner.timeout". Raising it is the remedy for a slow run, so it has to be
+    # reachable from the page and from a job, not only from the config file.
+    timeout: int = 0
 
     @staticmethod
     def coerce(raw: "JobRequest | Mapping[str, Any]") -> "JobRequest":
@@ -105,12 +109,14 @@ class JobManager:
         temp.write_text(json.dumps(status, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         temp.replace(job_dir / "status.json")
 
-    def _planner_for(self, name: str, model: str):
+    def _planner_for(self, name: str, model: str, timeout: int = 0):
         if self._planner_override is not None:
             return self._planner_override
         planner = build_planner(name or self.config.get("planner.default", "rule_based"), self.config)
         if model and hasattr(planner, "model"):
             planner.model = model
+        if timeout and hasattr(planner, "timeout"):
+            planner.timeout = max(5, min(1800, int(timeout)))
         return planner
 
     def _backend_for(self, name: str):
@@ -180,12 +186,13 @@ class JobManager:
             "job_id": job_id,
             "state": "queued",
             "stage": "queued",
-            "queue": {"resource": self.resource_for(request), "state": "queued", "queued_at": started},
-            "backend": backend_name,
-            "planner": planner_name,
+            "queue": {"resource": self.resource_for(request), "state": "queued", "queued_at": started,
+                      "reason": "queued"},
+            "progress": {"percent": 0, "label": "queued", "ceiling": 95},
             "backend": backend_name,
             "planner": planner_name,
             "model": request.model or None,
+            "planner_timeout": int(request.timeout) if request.timeout else None,
             "units": request.units,
             "title": request.title or "",
             "created_at": started,
@@ -236,8 +243,12 @@ class JobManager:
         backend_name = status["backend"]
         planner_name = status["planner"]
 
+        milestones = {"validate": 20, "plan": 25, "compiled": 70, "render": 85}
+
         def stage(name: str, detail: str = "", **fields: Any) -> None:
             status["stage"] = name
+            if name in milestones:
+                status["progress"] = {"percent": milestones[name], "label": name, "ceiling": 95}
             status["stages"].append({"stage": name, "at": _now(), "detail": detail})
             self._write_status(job_dir, status)
             self.log.event("stage", detail or name, job_id=job_id, **fields)
@@ -275,7 +286,7 @@ class JobManager:
             else:
                 stage("plan", f"planning with {planner_name}")
                 pipeline = PlannerPipeline(
-                    self._planner_for(planner_name, request.model),
+                    self._planner_for(planner_name, request.model, request.timeout),
                     rules=self.rules,
                     store=self.store,
                     max_attempts=int(self.config.get("planner.max_attempts", 2)),
@@ -311,6 +322,8 @@ class JobManager:
             status["preview"] = "preview.svg"
 
             if request.dry_run:
+                status["progress"] = {"percent": 100, "label": "dry run: plan only, no artifact",
+                                      "ceiling": 100, "verified": False}
                 status["state"] = "planned"
                 status["stage"] = "dry_run"
                 status["finished_at"] = _now()
@@ -331,6 +344,7 @@ class JobManager:
                 "sha256": _hash_file(artifact.path),
                 "details": artifact.details,
             }
+            status["progress"] = {"percent": 100, "label": "artifact written", "ceiling": 100, "verified": True}
             status["state"] = "succeeded"
             status["stage"] = "done"
             status["finished_at"] = _now()

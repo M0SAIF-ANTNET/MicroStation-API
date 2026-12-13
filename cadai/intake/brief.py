@@ -104,14 +104,19 @@ class ProjectBrief:
     sources: list[dict]
     errors: list[dict] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    # Headings the brief did not turn into sections because the brief hit its
+    # section cap. They are named here so a long project cannot lose work quietly.
+    dropped_sections: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {"title": self.title, "units": self.units,
                 "requirements": [item.to_dict() for item in self.requirements],
                 "sections": [item.to_dict() for item in self.sections],
                 "sources": list(self.sources), "errors": list(self.errors), "notes": list(self.notes),
+                "dropped_sections": [dict(item) for item in self.dropped_sections],
                 "stats": {"requirements": len(self.requirements), "sections": len(self.sections),
-                          "sources": len(self.sources), "errors": len(self.errors)}}
+                          "sources": len(self.sources), "errors": len(self.errors),
+                          "dropped_sections": len(self.dropped_sections)}}
 
     @staticmethod
     def from_dict(raw: Mapping[str, Any]) -> "ProjectBrief":
@@ -123,6 +128,7 @@ class ProjectBrief:
             sources=[dict(item) for item in raw.get("sources") or []],
             errors=[dict(item) for item in raw.get("errors") or []],
             notes=[str(item) for item in raw.get("notes") or []],
+            dropped_sections=[dict(item) for item in raw.get("dropped_sections") or []],
         )
 
     @staticmethod
@@ -269,6 +275,7 @@ def build_brief(documents: Sequence[SourceDocument], *, errors: Iterable[dict] =
                 break
 
     sections: list[SectionDraft] = []
+    dropped: list[dict] = []
     for document in documents:
         headings = _headings(document)
         if headings:
@@ -276,6 +283,12 @@ def build_brief(documents: Sequence[SourceDocument], *, errors: Iterable[dict] =
         else:
             boundaries = [(1, document.path.stem.replace("_", " ").replace("-", " ").strip() or "Drawing")]
         for position, (line, heading) in enumerate(boundaries):
+            if len(sections) >= max_sections:
+                # Keep scanning so the brief can name what it did not include.
+                dropped.append({"title": heading[:90], "source": document.rel, "line": line,
+                                "reason": f"not in the brief: intake stopped at {max_sections} sections; "
+                                          "run the rest as a second project"})
+                continue
             end = boundaries[position + 1][0] if position + 1 < len(boundaries) else 10 ** 9
             members = [item.id for item in requirements
                        if item.source == document.rel and line <= item.line < end]
@@ -283,10 +296,6 @@ def build_brief(documents: Sequence[SourceDocument], *, errors: Iterable[dict] =
                                          source=document.rel, line=line, requirement_ids=members,
                                          hint_ops=_hints("\n".join(_excerpt(document, line, end))),
                                          excerpt=_excerpt(document, line, end)))
-            if len(sections) >= max_sections:
-                break
-        if len(sections) >= max_sections:
-            break
 
     if not sections:
         excerpt = []
@@ -309,4 +318,5 @@ def build_brief(documents: Sequence[SourceDocument], *, errors: Iterable[dict] =
     if not requirements:
         notes.append("no explicit dimensions, units or constraints were found in the approved files")
     return ProjectBrief(title=chosen[:90], units=units or "unitless", requirements=requirements,
-                        sections=sections, sources=sources, errors=list(errors), notes=notes)
+                        sections=sections, sources=sources, errors=list(errors), notes=notes,
+                        dropped_sections=dropped)

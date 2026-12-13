@@ -1,8 +1,9 @@
 """Planners turn a request into a drawing spec. Swap one for another freely."""
-from .base import PlanRequest, Planner, PlannerError, PlannerResult
+from .base import (PlanRequest, Planner, PlannerError, PlannerResult, PlannerTimeout, PlannerUnavailable)
 from .pipeline import JobPlan, PlannerPipeline
 
-__all__ = ["PlanRequest", "Planner", "PlannerError", "PlannerResult", "JobPlan", "PlannerPipeline", "build_planner"]
+__all__ = ["PlanRequest", "Planner", "PlannerError", "PlannerResult", "PlannerTimeout", "PlannerUnavailable",
+           "JobPlan", "PlannerPipeline", "build_planner"]
 
 
 def build_planner(name: str, config=None):
@@ -16,7 +17,11 @@ def build_planner(name: str, config=None):
         local = {}
         if config is not None and hasattr(config, "get"):
             local = config.get("network.local_model", {}) or {}
-        return OllamaPlanner(host=local.get("host", "127.0.0.1"), port=int(local.get("port", 11434)))
+        timeout = 120
+        if config is not None and hasattr(config, "get"):
+            timeout = int(config.get("planner.timeout", 120) or 120)
+        return OllamaPlanner(host=local.get("host", "127.0.0.1"), port=int(local.get("port", 11434)),
+                             timeout=timeout)
     if name in ("openai_compatible", "openai-compatible", "local_http"):
         from .openai_compat import OpenAICompatiblePlanner
         return OpenAICompatiblePlanner()

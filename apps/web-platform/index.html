@@ -1,34 +1,32 @@
 <!doctype html>
-<html lang="ar" dir="rtl">
+<html lang="en" dir="ltr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>cadai — مساحة الرسم</title>
+<title>cadai - drawing workspace</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <header class="bar">
   <div class="brand"><span class="mark"></span><span>cadai</span><span class="ver" id="version"></span></div>
   <div class="bar-pills">
-    <span class="pill" id="pill-network">…</span>
-    <span class="pill" id="pill-provider">…</span>
-    <span class="pill" id="pill-mode">…</span>
+    <span class="pill" id="pill-network">network: checking</span>
+    <span class="pill" id="pill-provider">no provider</span>
+    <span class="pill" id="pill-mode">company mode</span>
+    <span class="pill" id="pill-pool">pool: -</span>
   </div>
-  <button class="ghost" id="open-settings" type="button">الإعدادات</button>
+  <button class="ghost" id="view-toggle" type="button">Workspace</button>
+  <button class="ghost" id="open-settings" type="button">Settings</button>
 </header>
 
 <main class="shell">
-  <nav class="rail" aria-label="المشاريع والأقسام">
+  <nav class="rail" aria-label="Sections and jobs">
     <div class="rail-block">
-      <div class="rail-head">أمثلة جاهزة</div>
-      <div id="demo-list" class="list"></div>
-    </div>
-    <div class="rail-block">
-      <div class="rail-head">أقسام المشروع</div>
+      <div class="rail-head">Sections</div>
       <div id="sections" class="list sections"></div>
     </div>
     <div class="rail-block">
-      <div class="rail-head">آخر الوظائف</div>
+      <div class="rail-head">Jobs <span class="rail-note" id="jobs-note"></span></div>
       <div id="jobs" class="list jobs"></div>
     </div>
   </nav>
@@ -36,80 +34,114 @@
   <section class="stage">
     <div class="toolbar">
       <div class="tool-group">
-        <button class="tool" id="btn-zoom-out" type="button" title="تصغير">−</button>
+        <button class="tool" id="btn-zoom-out" type="button" title="Zoom out">-</button>
         <span class="zoom" id="zoom">100%</span>
-        <button class="tool" id="btn-zoom-in" type="button" title="تكبير">+</button>
-        <button class="tool" id="btn-fit" type="button" title="ملاءمة الشاشة">ملاءمة</button>
-        <button class="tool" id="btn-sheet" type="button" title="اعرض اللوحة كاملة">اللوحة كاملة</button>
+        <button class="tool" id="btn-zoom-in" type="button" title="Zoom in">+</button>
+        <button class="tool" id="btn-fit" type="button" title="Fit the sheet to the window">Fit</button>
+        <button class="tool" id="btn-sheet" type="button" title="Show the whole sheet">Whole sheet</button>
       </div>
-      <div class="stage-title" id="stage-title">لا يوجد رسم بعد</div>
-      <span class="tag-preview">معاينة للقراءة فقط</span>
+      <div class="stage-title" id="stage-title">No drawing yet</div>
+      <div class="tool-group export-group" aria-label="Export">
+        <span class="tool-label">Export</span>
+        <button class="tool" id="exp-svg" type="button" disabled title="Download this sheet as exact vector SVG">SVG</button>
+        <button class="tool" id="exp-dxf" type="button" disabled title="Download an editable DXF built from this drawing's spec">DXF</button>
+        <button class="tool" id="exp-png" type="button" disabled title="Download a PNG rendered by this browser at 2x">PNG</button>
+      </div>
     </div>
     <div class="canvas-wrap" id="canvas-wrap">
       <div class="canvas-inner" id="canvas-inner"></div>
       <div class="empty" id="canvas-empty">
-        <p>اختر مثالًا من اليمين، أو اكتب طلبًا في لوحة «رسم».</p>
-        <p class="muted">كل شيء يعمل على هذا الجهاز. لا سحابة.</p>
+        <p>Run a job, or write a request in the Draw panel.</p>
+        <p class="muted">Everything runs on this machine. No cloud.</p>
       </div>
     </div>
     <div class="statusbar">
-      <span id="st-job">—</span><span id="st-state"></span><span id="st-stage"></span>
-      <span id="st-units"></span><span id="st-ops"></span><span class="grow"></span>
-      <span id="st-queue"></span>
+      <span id="st-job">-</span><span id="st-state"></span><span id="st-stage"></span>
+      <span id="st-units"></span><span id="st-ops"></span><span id="st-sheet"></span>
+      <span class="grow"></span><span id="st-queue"></span>
     </div>
+    <p class="export-note" id="export-note"></p>
   </section>
 
-  <aside class="inspector" aria-label="لوحة التحكم">
+  <aside class="inspector" aria-label="Controls">
     <div class="tabs" role="tablist">
-      <button class="tab on" data-tab="draw" type="button">رسم</button>
-      <button class="tab" data-tab="section" type="button">القسم</button>
-      <button class="tab" data-tab="log" type="button">السجل</button>
+      <button class="tab on" data-tab="draw" type="button">Draw</button>
+      <button class="tab" data-tab="section" type="button">Section</button>
+      <button class="tab" data-tab="log" type="button">Log</button>
     </div>
 
     <div class="pane" id="pane-draw">
-      <label for="prompt">الطلب</label>
-      <textarea id="prompt" rows="4" placeholder="مثال: مستطيل 100x60 مم في (0,0) ونص &quot;COVER&quot; عند (5,70)"></textarea>
-      <div class="grid3">
-        <div><label for="units">الوحدات</label>
-          <select id="units"><option value="mm" selected>mm</option><option value="cm">cm</option><option value="m">m</option>
-            <option value="in">in</option><option value="ft">ft</option><option value="unitless">unitless</option></select></div>
-        <div><label for="backend">برنامج الرسم</label>
-          <select id="backend"><option value="svg">معاينة SVG</option><option value="dxf">DXF</option>
-            <option value="microstation_v8i">MicroStation V8i</option></select></div>
-        <div><label for="planner">المخطّط</label>
-          <select id="planner"><option value="rule_based">بدون موديل</option><option value="ollama">موديل محلي</option></select></div>
+      <div class="start-strip" id="start-strip">
+        <div class="rail-head">Recent jobs <span class="rail-note" id="start-note"></span></div>
+        <div class="start-jobs" id="start-jobs"></div>
       </div>
-      <div class="row2">
-        <div><label for="model">اسم الموديل المحلي</label><input id="model" dir="ltr" placeholder="qwen2.5-coder:7b"></div>
-        <div class="align-end"><button class="secondary" id="model-check" type="button">افحص الموديل</button></div>
-      </div>
-      <div class="actions">
-        <button id="submit" type="button">ارسم</button>
-        <button id="dry" class="secondary" type="button">معاينة فقط</button>
-      </div>
-      <p class="status" id="status"></p>
-      <div class="meta" id="model-report"></div>
+      <h2 class="start-title" id="start-title">Start a drawing</h2>
+      <label for="prompt">Request</label>
+      <textarea id="prompt" rows="4" dir="auto" placeholder="Example: rectangle 100x60 mm at (0,0) and text &quot;COVER&quot; at (5,70). Arabic prompts work too."></textarea>
 
-      <details class="fold">
-        <summary>مشروع من فولدر معتمد</summary>
-        <div class="meta" id="roots"></div>
-        <label for="project-path">مسار فولدر داخل فولدر معتمد</label>
+      <fieldset class="composer-context">
+        <legend>Project context (read-only, optional)</legend>
+        <label for="folder-select">Approved folders</label>
+        <select id="folder-select" multiple size="3"></select>
+        <label for="project-path">Subfolder inside the chosen folder (optional)</label>
         <input id="project-path" dir="ltr" placeholder="/home/user/projects/pump-room">
-        <div class="actions">
-          <button class="secondary" id="read-folder" type="button">اقرأ الفولدر</button>
-          <button class="secondary" id="run-project" type="button" disabled>شغّل المشروع</button>
-        </div>
-        <label class="check"><input id="project-dry" type="checkbox" checked> معاينة فقط (من غير ملف)</label>
+        <div class="meta" id="roots"></div>
         <p class="status" id="project-status"></p>
         <div class="meta" id="intake-meta"></div>
+      </fieldset>
+
+      <div class="actions">
+        <button id="submit" type="button">Run</button>
+        <button id="dry" class="secondary" type="button">Preview only</button>
+      </div>
+      <label class="check"><input id="project-dry" type="checkbox" checked> Folder runs: preview only (no artifact)</label>
+      <p class="status" id="status"></p>
+      <div id="job-help" class="hint" hidden></div>
+
+      <details class="fold" id="advanced-fold">
+        <summary>Drawing options</summary>
+        <div class="grid3">
+          <div><label for="units">Units</label>
+            <select id="units"><option value="mm" selected>mm</option><option value="cm">cm</option><option value="m">m</option>
+              <option value="in">in</option><option value="ft">ft</option><option value="unitless">unitless</option></select></div>
+          <div><label for="backend">Drawing program</label>
+            <select id="backend"><option value="svg">SVG preview</option><option value="dxf">DXF</option>
+              <option value="microstation_v8i">MicroStation V8i</option></select></div>
+          <div><label for="planner">Planner</label>
+            <select id="planner"><option value="rule_based">No model</option><option value="ollama">Local model</option></select></div>
+        </div>
+        <div class="row2">
+          <div><label for="model">Local model tag</label><input id="model" dir="ltr" placeholder="qwen2.5-coder:7b"></div>
+          <div class="align-end"><button class="secondary" id="model-check" type="button">Check model</button></div>
+        </div>
+        <div class="row2">
+          <div><label for="model-timeout">Model deadline (seconds)</label><input id="model-timeout" type="number" min="5" max="1800" step="5" placeholder="120"></div>
+          <div class="align-end"><button class="secondary" id="timeout-apply" type="button">Use for next job</button></div>
+        </div>
+        <p class="hint">A long request is one model call. If it runs past the deadline the job says so and nothing is
+          trimmed: raise the deadline, use a smaller model, or run the text as a folder project so each section gets
+          its own call.</p>
+        <div class="meta" id="model-report"></div>
+      </details>
+
+      <details class="fold" id="demo-fold">
+        <summary>Bundled demo projects</summary>
+        <p class="hint">Six synthetic folders that ship with this build. They are read from the package only; no path is
+          accepted here.</p>
+        <div class="row2">
+          <div><label for="demo-select">Demo folder</label><select id="demo-select"></select></div>
+          <div class="align-end"><button class="secondary" id="demo-run" type="button">Run demo</button></div>
+        </div>
+        <div class="meta" id="demo-meta"></div>
       </details>
     </div>
 
     <div class="pane" id="pane-section" hidden>
-      <div id="section-empty" class="muted">اختر قسمًا من قائمة الأقسام.</div>
+      <div id="section-empty" class="muted">Select a section from the list.</div>
       <div id="section-detail" hidden>
         <h3 id="sec-title"></h3>
         <div class="meta" id="sec-meta"></div>
+        <div id="sec-help" class="hint" hidden></div>
         <div id="sec-online" class="online"></div>
       </div>
     </div>
@@ -121,55 +153,60 @@
 </main>
 
 <dialog id="settings">
-  <form method="dialog" class="dialog-head"><h2>الإعدادات</h2><button class="ghost" value="close" type="submit">إغلاق</button></form>
+  <form method="dialog" class="dialog-head"><h2>Settings</h2><button class="ghost" value="close" type="submit">Close</button></form>
   <div class="tabs small" role="tablist">
-    <button class="tab on" data-pane="provider" type="button">المزوّد</button>
-    <button class="tab" data-pane="storage" type="button">أرشيف الشركة</button>
-    <button class="tab" data-pane="references" type="button">المراجع</button>
+    <button class="tab on" data-pane="provider" type="button">Provider</button>
+    <button class="tab" data-pane="storage" type="button">Company archive</button>
+    <button class="tab" data-pane="references" type="button">References</button>
   </div>
 
   <div class="pane" id="pane-provider">
-    <p class="muted">المفتاح يتخزّن في ذاكرة هذا التشغيل فقط، ومش بيتكتب على القرص ولا في أي لوج. وضع الشركة يرفض أي إرسال حتى لو المفتاح موجود.</p>
+    <p class="muted">The key is held in this server run's memory only. It is never written to disk, a job, a log line
+      or a payload, and it is forgotten when the server stops. Company mode refuses every send even with a key.</p>
     <div class="row2">
-      <div><label for="provider-select">المزوّد</label><select id="provider-select"></select></div>
-      <div><label for="provider-model">الموديل</label><input id="provider-model" dir="ltr" placeholder="gpt-4.1-mini"></div>
+      <div><label for="provider-select">Provider</label><select id="provider-select"></select></div>
+      <div><label for="provider-model">Model id</label><input id="provider-model" dir="ltr" list="provider-models" placeholder="type the id your account can use"></div>
     </div>
-    <label for="provider-key">المفتاح</label>
-    <input id="provider-key" type="password" dir="ltr" autocomplete="off" spellcheck="false" placeholder="sk-…">
+    <datalist id="provider-models"></datalist>
+    <div class="meta" id="provider-catalog"></div>
+    <label for="provider-key">Key</label>
+    <input id="provider-key" type="password" dir="ltr" autocomplete="off" spellcheck="false" placeholder="sk-...">
     <div class="actions">
-      <button id="provider-save" type="button">احفظ في الذاكرة</button>
-      <button id="provider-clear" class="secondary" type="button">امسح المفتاح</button>
+      <button id="provider-save" type="button">Save in memory</button>
+      <button id="provider-clear" class="secondary" type="button">Clear key</button>
     </div>
     <p class="status" id="provider-status"></p>
     <div class="meta" id="provider-state"></div>
   </div>
 
   <div class="pane" id="pane-storage" hidden>
-    <p class="muted">بحث المشاريع القديمة بيقرأ مكان واحد للشركة، قراءة فقط. المكان بيتظبط في <code dir="ltr">retrieval.company.path</code> جوه الإعدادات المحلية.</p>
+    <p class="muted">Old project search reads one company location, read-only. The location is set in
+      <code dir="ltr">retrieval.company.path</code> in the local config.</p>
     <div class="meta" id="history-state"></div>
-    <div class="actions"><button id="history-refresh" class="secondary" type="button">حدّث الفهرس</button></div>
+    <div class="actions"><button id="history-refresh" class="secondary" type="button">Refresh index</button></div>
     <p class="status" id="history-status"></p>
-    <label for="history-query">بحث في الأرشيف</label>
-    <div class="row2"><input id="history-query" placeholder="مثال: غرفة طلمبات"><button id="history-search" class="secondary" type="button">ابحث</button></div>
+    <label for="history-query">Search the archive</label>
+    <div class="row2"><input id="history-query" placeholder="Example: pump room"><button id="history-search" class="secondary" type="button">Search</button></div>
     <div class="meta" id="history-results"></div>
   </div>
 
   <div class="pane" id="pane-references" hidden>
-    <p class="muted">ملفات محلية أو روابط محفوظة كمرجع للمشروع. الروابط بتتخزن كبيانات ومبتتحمّلش. ملفات الشركة بتتقرأ محليًا بس.</p>
+    <p class="muted">Local files or saved links kept as references for a project. Links are stored as data and are
+      never fetched. Company files are read locally only.</p>
     <div class="actions">
-      <label class="file-btn">أضف ملفات<input id="ref-files" type="file" multiple accept=".md,.txt,.json,.csv,.svg,.dxf,.yml,.yaml,.ini,.toml,.xml,.html"></label>
-      <button id="ref-upload" class="secondary" type="button" disabled>ارفع المختار</button>
+      <label class="file-btn">Add files<input id="ref-files" type="file" multiple accept=".md,.txt,.json,.csv,.svg,.dxf,.yml,.yaml,.ini,.toml,.xml,.html"></label>
+      <button id="ref-upload" class="secondary" type="button" disabled>Upload selected</button>
     </div>
-    <div class="row2"><input id="ref-path" dir="ltr" placeholder="مسار ملف داخل فولدر معتمد"><button id="ref-add-path" class="secondary" type="button">أضف من مسار</button></div>
-    <div class="row2"><input id="ref-url" dir="ltr" placeholder="https://…"><input id="ref-title" placeholder="اسم المرجع"><button id="ref-add-link" class="secondary" type="button">احفظ الرابط</button></div>
+    <div class="row2"><input id="ref-path" dir="ltr" placeholder="File path inside an approved root"><button id="ref-add-path" class="secondary" type="button">Add from path</button></div>
+    <div class="row2"><input id="ref-url" dir="ltr" placeholder="https://..."><input id="ref-title" placeholder="Reference name"><button id="ref-add-link" class="secondary" type="button">Save link</button></div>
     <div class="actions" id="ref-fetch-row" hidden>
-      <select id="ref-fetch-url"></select><button id="ref-fetch-prepare" class="secondary" type="button">جهّز الاستيراد</button>
-      <button id="ref-fetch-run" class="secondary" type="button" disabled>أوافق واستورد</button>
+      <select id="ref-fetch-url"></select><button id="ref-fetch-prepare" class="secondary" type="button">Prepare import</button>
+      <button id="ref-fetch-run" class="secondary" type="button" disabled>Approve and import</button>
     </div>
     <p class="status" id="ref-status"></p>
     <div class="meta" id="ref-list"></div>
     <div class="meta" id="ref-limits"></div>
-    <div class="rail-head">مراجع المشروع المختارة</div>
+    <div class="rail-head">References chosen for this project</div>
     <div class="meta" id="ref-chosen"></div>
   </div>
 </dialog>

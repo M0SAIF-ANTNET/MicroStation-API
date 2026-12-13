@@ -86,7 +86,7 @@ class ProjectRunner:
         self.pool = pool
 
     # -- planners ------------------------------------------------------
-    def _planner(self, name: str, model: str = "") -> Any:
+    def _planner(self, name: str, model: str = "", timeout: int = 0) -> Any:
         if name in self._planners:
             return self._planners[name]
         if name == "rule_based":
@@ -96,6 +96,8 @@ class ProjectRunner:
         planner = build_planner(name, self.config)
         if model and hasattr(planner, "model"):
             planner.model = model
+        if timeout and hasattr(planner, "timeout"):
+            planner.timeout = max(5, min(1800, int(timeout)))
         return planner
 
     def _planner_names(self, requested: Sequence[str] | None) -> list[str]:
@@ -226,44 +228,94 @@ class ProjectRunner:
                approval_dir: str | Path | None = None, dry_run: bool = False,
                max_sections: int | None = None, model: str = "",
                precomputed_specs: Mapping[str, Mapping[str, Any]] | None = None,
-               async_run: bool = False) -> dict:
+               async_run: bool = False, timeout: int = 0, prompt: str = "") -> dict:
         job_id, job_dir = self._job_dir()
         started = _now()
         backend_name = (backend or self.config.get("backend.default", "svg")).strip().lower()
         names = self._planner_names(planner_names)
-        section_drafts = list(brief.sections[: int(max_sections or self.config.get("project.max_sections", 8) or 8)])
+        section_limit = int(max_sections or self.config.get("project.max_sections", 8) or 8)
+        # One composer, two inputs: the approved folders supply the requirements,
+        # and the prompt is an instruction section of the same job. The prompt is
+        # never merged into a file's text, and a prompt section has no source, so
+        # it can never be classified as public content.
+        prompt_lines = [line.strip() for line in str(prompt or "").splitlines() if line.strip()]
+        instruction = None
+        if prompt_lines:
+            instruction = SectionDraft(
+                id="sec-00-prompt", title="Your instruction", source="",
+                line=0, requirement_ids=[], hint_ops=[], excerpt=prompt_lines[:40])
+        ordered = ([instruction] if instruction is not None else []) + list(brief.sections)
+        section_drafts = list(ordered[:section_limit])
         drafts = {draft.id: draft for draft in section_drafts}
+        # Sections past the limit are not run, and that is recorded here rather
+        # than dropped: the page, project.json and the notes all name them.
+        skipped = [{"id": draft.id, "title": draft.title,
+                    "reason": f"not run: this run is limited to {section_limit} sections "
+                              f"(project.max_sections); raise it and run again"}
+                   for draft in ordered[section_limit:]]
+        # Sections the intake itself left out of the brief are just as visible.
+        skipped += [{"id": "", "title": str(item.get("title") or ""),
+                     "reason": str(item.get("reason") or "not in the brief")}
+                    for item in (brief.dropped_sections or [])]
         chosen_units = units or brief.units or "unitless"
         run_settings = {"title": title or brief.title, "units": chosen_units,
                         "sheet": dict(sheet) if sheet else None, "backend": backend_name,
                         "planners": names, "model": model,
                         "learning": list(learning_ids), "dry_run": bool(dry_run),
                         "max_sections": int(max_sections) if max_sections else None,
+                        "timeout": int(timeout) if timeout else None,
                         "precomputed": {key: dict(value) for key, value in (precomputed_specs or {}).items()}}
         status: dict[str, Any] = {
             "job_id": job_id, "kind": "project", "state": "queued" if async_run else "running",
             "stage": "queued" if async_run else "created",
-            "queue": {"resource": self.resource_for(backend_name, names), "state": "queued" if async_run else "running",
-                      "queued_at": started},
+            "queue": {"resource": self.resource_for(backend_name, names),
+                      "state": "queued" if async_run else "running", "queued_at": started,
+                      "reason": "queued" if async_run else "running"},
             "backend": backend_name, "planner": "project", "model": None, "units": chosen_units,
             "title": title or brief.title, "created_at": started, "finished_at": None, "artifact": None,
             "preview": None, "spec_summary": None, "rules": None, "notes": [], "context_used": [],
             "error": None, "stages": [], "sections": [], "validation": None, "online": [],
             "routing": {}, "routing_summary": {},
+            "sections_skipped": skipped,
+            "progress": {"percent": 0, "done": 0, "total": len(section_drafts), "label": "queued",
+                         "ceiling": 95} if async_run else {"percent": 2, "done": 0,
+                                                           "total": len(section_drafts),
+                                                           "label": "starting", "ceiling": 95},
+            "composer": {"prompt_chars": len(str(prompt or "")),
+                         "prompt_section": "sec-00-prompt" if instruction else "",
+                         "folders": [str(source.get("root") or "") for source in brief.sources][:8],
+                         "sources": len(brief.sources)},
+            "limits": {"max_sections": section_limit,
+                       "max_ops_per_section": int(self.config.get("project.max_ops_per_section", 200) or 200),
+                       "max_ops": int(self.config.get("project.max_ops", 2000) or 2000),
+                       "planner_timeout": int(timeout) if timeout else int(self.config.get("planner.timeout", 120) or 120)},
         }
         self._write_status(job_dir, status)
         self._write(job_dir / "run.json", run_settings)
         self.log.event("project", "project created", job_id=job_id, backend=backend_name,
-                       sections=len(section_drafts), units=chosen_units, queued=bool(async_run))
+                       sections=len(section_drafts), units=chosen_units, queued=bool(async_run),
+                       skipped=len(skipped))
+        if skipped:
+            self.log.event("project", f"{len(skipped)} section(s) were not run because of the section limit",
+                           job_id=job_id, level="warning",
+                           sections=[item["id"] for item in skipped])
 
         work = lambda: self._run(job_id, job_dir, status, brief, section_drafts, drafts, run_settings,
                                  online_sections=online_sections, approval_dir=approval_dir,
-                                 precomputed_specs=precomputed_specs or {})
+                                 precomputed_specs=precomputed_specs or {}, skipped=skipped)
         if async_run and self.pool is not None:
             self.pool.submit(job_id, work, resource=status["queue"]["resource"],
                              on_start=lambda: self._mark_running(job_dir, status))
             return dict(status, state="queued", stage="queued", queue=dict(status.get("queue") or {}))
         return work()
+
+    # Milestones, not guesses. A queued job has no percentage at all; a running
+    # job reports finished sections out of planned sections; 100% is reserved for
+    # a run whose artifact is on disk.
+    def _set_progress(self, status: dict, *, done: int, total: int, label: str, ceiling: int = 95) -> None:
+        percent = 0 if not total else min(ceiling, int(round(100.0 * done / total)))
+        status["progress"] = {"percent": percent, "done": done, "total": total, "label": label,
+                              "ceiling": ceiling}
 
     def _mark_running(self, job_dir: Path, status: dict) -> None:
         status["state"] = "running"
@@ -275,7 +327,8 @@ class ProjectRunner:
     def _run(self, job_id: str, job_dir: Path, status: dict, brief: ProjectBrief,
              section_drafts: list[SectionDraft], drafts: Mapping[str, SectionDraft],
              run_settings: Mapping[str, Any], *, online_sections: Sequence[str],
-             approval_dir: str | Path | None, precomputed_specs: Mapping[str, Mapping[str, Any]]) -> dict:
+             approval_dir: str | Path | None, precomputed_specs: Mapping[str, Mapping[str, Any]],
+             skipped: Sequence[Mapping[str, str]] = ()) -> dict:
         backend_name = str(run_settings["backend"])
         names = list(run_settings["planners"])
         chosen_units = str(run_settings["units"])
@@ -310,10 +363,13 @@ class ProjectRunner:
             self._write(job_dir / "learning.json", learning)
 
             stage("plan", f"planning {len(section_drafts)} section(s)")
+            self._set_progress(status, done=0, total=len(section_drafts), label="planning sections")
+            self._write_status(job_dir, status)
             backend_obj = build_backend(backend_name, self.config)
             capabilities = sorted(getattr(backend_obj, "capabilities", ()))
             orchestrator = ProjectOrchestrator(
-                planners={name: self._planner(name, model or self.config.get("project.model", "") or "")
+                planners={name: self._planner(name, model or self.config.get("project.model", "") or "",
+                                              int(run_settings.get("timeout") or 0))
                           for name in names},
                 rules=self.rules, library=self.library, store=self.store, log=self.log,
                 max_attempts=int(self.config.get("planner.max_attempts", 2)),
@@ -324,7 +380,13 @@ class ProjectRunner:
                 precomputed=precomputed_specs,
                 reference_notes=reference_notes,
             )
-            results = orchestrator.run(brief, planner_names=names, sections=section_drafts)
+            def _on_section(index: int, total: int, result: Any) -> None:
+                self._set_progress(status, done=index, total=total,
+                                   label=f"{index}/{total} sections planned ({result.id}: {result.status})")
+                self._write_status(job_dir, status)
+
+            results = orchestrator.run(brief, planner_names=names, sections=section_drafts,
+                                       on_result=_on_section)
 
             if online_sections:
                 stage("online", "checking the online path for requested sections")
@@ -355,12 +417,16 @@ class ProjectRunner:
             status["sections"] = [item.to_dict() for item in results]
             status["notes"] = [f"{item.id}: {item.status}" + (f" ({item.error})" if item.error else "")
                                for item in results]
+            status["notes"] += [f"{item['id']}: {item['reason']}" for item in skipped]
 
             if not planned:
                 raise SpecError("no section could be drawn: " + "; ".join(
                     f"{item.id}: {item.error or item.status}" for item in results))
 
             stage("compose", f"composing {len(planned)} section(s) onto one sheet")
+            self._set_progress(status, done=len(results), total=len(results), label="composing the sheet",
+                               ceiling=90)
+            self._write_status(job_dir, status)
             text_mm = max(3.5, float(self.rules.get("min_text_height_mm", 2.0) or 2.0))
             composed = compose(
                 [{"id": item.id, "title": item.title, "spec": item.spec, "primitives": item.primitives}
@@ -406,11 +472,34 @@ class ProjectRunner:
                 "routing_summary": status["routing_summary"],
                 "intake": {"sources": brief.sources, "requirements": len(brief.requirements),
                            "errors": brief.errors, "notes": brief.notes},
+                "sections_skipped": skipped, "limits": status.get("limits"),
+                "composer": status.get("composer"),
                 "backend": backend_name,
             }
             self._write(job_dir / "project.json", project_record)
+            self._write(job_dir / "split.json", {
+                "job_id": job_id,
+                "mode": "sections",
+                "layout": {"mode": "panel_grid", "shared_coordinates": False, "scaled": False,
+                           "note": "each section keeps its own coordinates and is placed in its own panel; "
+                                   "the sheet is a layout of panels, not one merged coordinate model"},
+                "units": chosen_units,
+                "section_limit": status.get("limits", {}).get("max_sections"),
+                "sections": [{"id": item.id, "title": item.title, "status": item.status,
+                              "planner": item.planner, "op_count": item.op_count,
+                              "requirements": list(item.requirement_ids),
+                              "spec_sha256": __import__("hashlib").sha256(
+                                  json.dumps(item.spec, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+                              if item.spec else "",
+                              "failure": item.failure, "truncated": item.truncated} for item in results],
+                "panels": [panel.to_dict() for panel in composed.panels],
+                "skipped": [dict(item) for item in skipped],
+            })
 
             if run_settings.get("dry_run"):
+                status["progress"] = {"percent": 100, "done": len(results), "total": len(results),
+                                      "label": "dry run: plan only, no artifact", "ceiling": 100,
+                                      "verified": False}
                 status.update(state="planned", stage="dry_run", finished_at=_now())
                 status.setdefault("queue", {})["state"] = "finished"
                 self._write_status(job_dir, status)
@@ -418,6 +507,9 @@ class ProjectRunner:
                 return status
 
             stage("render", f"drawing with {backend_name}")
+            self._set_progress(status, done=len(results), total=len(results), label="writing the artifact",
+                               ceiling=98)
+            self._write_status(job_dir, status)
             artifact = backend_obj.render(RenderContext(job_dir=job_dir, job_id=job_id, spec=adjusted,
                                                         primitives=primitives, log=self.log))
             if not artifact.path.is_file():
@@ -425,7 +517,10 @@ class ProjectRunner:
             status["artifact"] = {"name": artifact.path.name, "kind": artifact.kind, "mime": artifact.mime,
                                   "bytes": artifact.path.stat().st_size, "sha256": _hash_file(artifact.path),
                                   "details": artifact.details}
-            partial = any(item.status != "planned" for item in results)
+            status["progress"] = {"percent": 100, "done": len(results), "total": len(results),
+                                  "label": "artifact written", "ceiling": 100, "verified": True}
+            partial = (any(item.status != "planned" for item in results) or bool(skipped)
+                       or any(item.truncated for item in results))
             status["state"] = "partial" if partial else "succeeded"
             status["stage"] = "done"
             status["finished_at"] = _now()
@@ -436,6 +531,9 @@ class ProjectRunner:
             self._index(job_id, brief, adjusted, status)
             return status
         except (SpecError, BackendError, PlannerError, OfflineViolation, OSError, LearningError) as exc:
+            previous = status.get("progress") or {}
+            status["progress"] = {**previous, "percent": previous.get("percent", 0),
+                                  "label": f"stopped: {status.get('stage') or 'failed'}", "verified": False}
             status.update(state="failed", stage="failed", error=str(exc), finished_at=_now())
             status.setdefault("queue", {})["state"] = "finished"
             # A failed run still leaves a project record: the page has to be able to
@@ -446,6 +544,8 @@ class ProjectRunner:
                     "state": "failed", "error": str(exc),
                     "sections": status.get("sections") or [], "routing": status.get("routing") or {},
                     "routing_summary": status.get("routing_summary") or {},
+                    "sections_skipped": status.get("sections_skipped") or [],
+                    "limits": status.get("limits") or {},
                     "backend": backend_name, "online": status.get("online") or [],
                 })
             self._write_status(job_dir, status)

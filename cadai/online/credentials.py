@@ -95,6 +95,11 @@ class ProviderSession:
             "key_configured": bool(self._key),
             "key_source": "process memory (this server run only)" if self._key else "",
             "set_at": self._set_at,
+            "response_format": entry.response_format if entry else "",
+            "docs": entry.docs if entry else "",
+            "models_doc": entry.models_doc if entry else "",
+            "compat": entry.compat if entry else "",
+            "example_models": list(entry.example_models) if entry else [],
         }
 
     def policy(self, base: OnlinePolicy) -> OnlinePolicy:
@@ -103,7 +108,7 @@ class ProviderSession:
         if entry is None:
             raise OnlineRefused("choose a provider in the dashboard first")
         return replace(base, provider_kind=entry.id, base_url=entry.base_url, model=self._model,
-                       api_key_env="")
+                       api_key_env="", response_format=entry.response_format)
 
     def to_dict(self) -> dict[str, Any]:
         return self.describe()

@@ -13,6 +13,24 @@ class PlannerUnavailable(PlannerError):
     """The local model server did not answer: a connection failure, not a bad plan."""
 
 
+class PlannerTimeout(PlannerUnavailable):
+    """The local model accepted the request but did not finish before the deadline.
+
+    A slow run is not a missing service. The server was reachable enough to take
+    the request, so the advice differs: raise the deadline, use a smaller model,
+    or split the work. Keeping this a distinct type means the section failure
+    code, the routing reason and the page all say the true thing.
+    """
+
+    def __init__(self, message: str, *, model: str = "", timeout: int = 0, elapsed: float = 0.0,
+                 prompt_chars: int = 0) -> None:
+        super().__init__(message)
+        self.model = model
+        self.timeout = int(timeout)
+        self.elapsed = float(elapsed)
+        self.prompt_chars = int(prompt_chars)
+
+
 class PlannerRefused(PlannerError):
     """The local model server answered with a refusal (usually an HTTP 4xx)."""
 

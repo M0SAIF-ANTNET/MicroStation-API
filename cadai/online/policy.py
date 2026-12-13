@@ -46,6 +46,7 @@ class OnlinePolicy:
     allowed_hosts: tuple[str, ...] = ()
     max_payload_bytes: int = 32768
     timeout: int = 60
+    response_format: str = "json_schema"
 
     @staticmethod
     def from_config(config: Any) -> "OnlinePolicy":
@@ -65,6 +66,7 @@ class OnlinePolicy:
             allowed_hosts=tuple(str(host).strip().lower() for host in hosts if str(host).strip()),
             max_payload_bytes=int(get("online.max_payload_bytes", 32768) or 32768),
             timeout=int(get("online.timeout", 60) or 60),
+            response_format=str(get("online.response_format", "json_schema") or "json_schema"),
         )
 
     @property
@@ -162,6 +164,10 @@ def classify(sources: list[Mapping[str, Any]], contents: Mapping[str, str]) -> t
     A source whose root is not described stays company content: an unlabelled
     file is never assumed to be safe to send.
     """
+    if not sources:
+        # No source at all means unlabelled text (a typed prompt, for instance).
+        # It is never assumed to be safe to send.
+        return COMPANY, ["no source: unlabelled text"]
     private: list[str] = []
     for source in sources:
         root = str(source.get("root") or source.get("root_label") or "")

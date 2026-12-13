@@ -14,11 +14,17 @@ Two behaviours here exist because of a real HTTP 400 seen in the field:
   :func:`cadai.specification.schema`, and the profile that worked is recorded
   on the planner, in the job notes and in ``cadai probe``. Validation in
   :mod:`cadai.specification` is unchanged by the profile.
+
+A read timeout is its own failure, not a missing service: the server took the
+request and the model did not finish. :class:`PlannerTimeout` carries the model,
+the deadline and the time actually waited, so the page can say "slow run" and
+name the remedy instead of "check that Ollama is running".
 """
 from __future__ import annotations
 
 import json
 import re
+import time
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -26,7 +32,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from .. import netguard
 from ..specification import SCHEMA_PROFILES, schema, schema_patterns
 from .base import (PlanRequest, PlannerError, PlannerInvalidReply, PlannerRefused, PlannerResult,
-                   PlannerUnavailable, system_prompt)
+                   PlannerTimeout, PlannerUnavailable, system_prompt)
 
 NAME = "ollama"
 MODEL_RE = re.compile(r"[A-Za-z0-9._:\-/]{1,120}\Z")
@@ -48,6 +54,17 @@ def _http_detail(exc: HTTPError) -> str:
         raw = b""
     text = _clean(raw.decode("utf-8", "replace"))
     return f"HTTP {exc.code}: {text}" if text else f"HTTP {exc.code} with an empty body"
+
+
+def _is_timeout(exc: BaseException) -> bool:
+    """True when the socket gave up waiting, as opposed to refusing the connection."""
+    if isinstance(exc, TimeoutError):
+        return True
+    reason = getattr(exc, "reason", None)
+    if isinstance(reason, TimeoutError):
+        return True
+    text = str(exc).lower()
+    return "timed out" in text or "timeout" in text
 
 
 def schema_compat() -> dict:
@@ -97,20 +114,27 @@ class OllamaPlanner:
         return SCHEMA_ATTEMPTS
 
     # -- transport -----------------------------------------------------
-    def _post(self, url: str, payload: dict, timeout: int) -> tuple[bytes | None, str, str]:
-        """Return ``(body, failure, kind)`` where kind is ok, http or network."""
+    def _post(self, url: str, payload: dict, timeout: int) -> tuple[bytes | None, str, str, float]:
+        """Return ``(body, failure, kind, elapsed)`` where kind is ok, http, timeout or network."""
         data = json.dumps(payload).encode("utf-8")
         request = Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
         opener = build_opener(ProxyHandler({}), _NoRedirect())
+        started = time.monotonic()
+
+        def waited() -> float:
+            return time.monotonic() - started
+
         try:
             with opener.open(request, timeout=int(timeout)) as response:
-                return response.read(MAX_RESPONSE + 1), "", "ok"
+                return response.read(MAX_RESPONSE + 1), "", "ok", waited()
         except HTTPError as exc:
-            return None, _http_detail(exc), "http"
+            return None, _http_detail(exc), "http", waited()
         except URLError as exc:
-            return None, _clean(exc, 200), "network"
+            kind = "timeout" if _is_timeout(exc) else "network"
+            return None, _clean(exc, 200), kind, waited()
         except OSError as exc:
-            return None, _clean(exc, 200), "network"
+            kind = "timeout" if _is_timeout(exc) else "network"
+            return None, _clean(exc, 200), kind, waited()
 
     @staticmethod
     def _refused(attempts: list[str]) -> str:
@@ -121,6 +145,18 @@ class OllamaPlanner:
     @staticmethod
     def _unreachable(detail: str) -> str:
         return f"the local model did not answer ({detail}). Check that Ollama is running locally."
+
+    def _slow(self, model_tag: str, timeout: int, elapsed: float, prompt_chars: int) -> str:
+        """A timeout is a slow run, and the message has to make that plain."""
+        size = f"{prompt_chars} characters" if prompt_chars else "this request"
+        return (
+            f"the local model did not finish within {timeout}s "
+            f"(model {model_tag} on {self.host}:{self.port}, {size}, waited {elapsed:.0f}s). "
+            "The server accepted the request, so this is a slow or busy run, not proof that Ollama is down. "
+            "Raise the deadline (planner.timeout in config/cadai.config.json, or the timeout field on the "
+            "request), use a smaller model, or send the work as a folder project so each section gets its own "
+            "call. `python3 -m cadai.cli probe --model <tag>` checks the server itself."
+        )
 
     def _result(self, body: bytes, model_tag: str, profile: str, attempts: list[str]) -> PlannerResult:
         if len(body) > MAX_RESPONSE:
@@ -185,10 +221,12 @@ class OllamaPlanner:
                     {"role": "user", "content": 'Return {"operations": []} and nothing else.'},
                 ],
             }
-            body, failure, _kind = self._post(url, payload, int(timeout or min(self.timeout, 60)))
+            body, failure, kind, elapsed = self._post(url, payload, int(timeout or min(self.timeout, 60)))
             entry: dict = {"profile": profile, "accepted": body is not None}
             if body is None:
                 entry["detail"] = failure
+                entry["kind"] = kind
+                entry["elapsed_s"] = round(elapsed, 1)
             profiles.append(entry)
             if body is not None:
                 accepted = profile
@@ -196,6 +234,11 @@ class OllamaPlanner:
         report["profiles"] = profiles
         report["accepted_profile"] = accepted
         report["request_accepted"] = bool(accepted)
+        report["timeout_s"] = int(timeout or min(self.timeout, 60))
+        if not accepted and any(item.get("kind") == "timeout" for item in profiles):
+            report["kind"] = "timeout"
+            report["advice"] = ("the server took the request and did not answer in time; that is a slow run, "
+                                "not a missing service. Raise planner.timeout or use a smaller model.")
         if accepted:
             self.accepted_profile = accepted
             report["ok"] = bool(report["schema"]["anchored"])
@@ -224,11 +267,15 @@ class OllamaPlanner:
                     {"role": "user", "content": user},
                 ],
             }
-            body, failure, kind = self._post(url, payload, self.timeout)
+            body, failure, kind, elapsed = self._post(url, payload, self.timeout)
             if body is not None:
                 self.accepted_profile = profile
                 return self._result(body, model_tag, profile, attempts)
             attempts.append(f"{profile} schema: {failure}")
+            if kind == "timeout":
+                raise PlannerTimeout(self._slow(model_tag, self.timeout, elapsed, len(user)),
+                                     model=model_tag, timeout=self.timeout, elapsed=elapsed,
+                                     prompt_chars=len(user))
             if kind == "network":
                 raise PlannerUnavailable(self._unreachable(failure))
             if kind != "http" or not failure.startswith("HTTP 400"):

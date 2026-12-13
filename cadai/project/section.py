@@ -16,6 +16,11 @@ from ..specification import Spec
 
 STATUSES = ("planned", "unsupported", "empty", "online_pending", "failed", "skipped")
 
+# How much of a section's approved text one model call is given. A longer
+# section is not silently cut: the section records that it was shortened and the
+# page says so.
+MODEL_TEXT_LIMIT = 4000
+
 
 @dataclass
 class SectionResult:
@@ -35,6 +40,7 @@ class SectionResult:
     skipped_lines: list[str] = field(default_factory=list)
     failure: str = ""
     routing: dict = field(default_factory=dict)
+    truncated: bool = False
 
     @property
     def planned(self) -> bool:
@@ -46,7 +52,7 @@ class SectionResult:
                 "requirement_ids": list(self.requirement_ids), "sources": list(self.sources),
                 "attempts": self.attempts, "op_count": self.op_count,
                 "skipped_lines": list(self.skipped_lines), "failure": self.failure,
-                "routing": dict(self.routing)}
+                "routing": dict(self.routing), "truncated": bool(self.truncated)}
         if include_primitives:
             data["primitives"] = list(self.primitives)
         return data
@@ -83,7 +89,7 @@ def instruction_prompt(brief: ProjectBrief, section: SectionDraft) -> str:
              "Approved text:"]
     quoted = brief.section_text(section) or "\n".join(section.excerpt or [])
     lines.append("<<<")
-    lines.append(quoted[:4000])
+    lines.append(quoted[:MODEL_TEXT_LIMIT])
     lines.append(">>>")
     lines.append('If this section cannot be drawn from that text, return {"operations": []}.')
     return "\n".join(lines)

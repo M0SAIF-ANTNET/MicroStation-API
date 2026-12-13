@@ -1,7 +1,22 @@
 // cadai dashboard: everything runs on this machine, against the loopback API.
 const $ = (id) => document.getElementById(id);
-const state = { job: null, section: null, demo: [], refs: [], learning: new Set(), chosen: new Set(),
-                provider: null, online: null, poll: null, fetchDigest: "", fetchUrl: "" };
+const state = { job: null, section: null, demos: [], refs: [], learning: new Set(), chosen: new Set(),
+                provider: null, online: null, formats: null, timeout: 0, intake: null,
+                fetchDigest: "", fetchUrl: "", ticker: null, view: "start" };
+
+// Two views. "start" is the request form and the folder control, with a compact
+// strip of recent jobs; "workspace" is the rail, canvas and exports. The
+// workspace is only revealed by a submitted run or by opening a job, so the page
+// never opens on an empty viewer.
+function setView(view) {
+  state.view = view === "workspace" ? "workspace" : "start";
+  document.body.dataset.view = state.view;
+  $("view-toggle").textContent = state.view === "start" ? "Workspace" : "Start";
+  if (state.view === "workspace") setTimeout(fitView, 30);
+}
+$("view-toggle").addEventListener("click", () => {
+  setView(state.view === "start" ? "workspace" : "start");
+});
 
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -35,6 +50,16 @@ async function api(path, options) {
   }
   return body;
 }
+function ago(iso) {
+  if (!iso) return "";
+  const then = Date.parse(iso);
+  if (!Number.isFinite(then)) return "";
+  const seconds = Math.max(0, Math.round((Date.now() - then) / 1000));
+  if (seconds < 60) return seconds + "s";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return minutes + "m " + (seconds % 60) + "s";
+  return Math.floor(minutes / 60) + "h " + (minutes % 60) + "m";
+}
 
 // -- canvas ------------------------------------------------------------
 // The drawing is fitted by the browser: the SVG fills the viewport and its
@@ -42,6 +67,7 @@ async function api(path, options) {
 // around the centre, so a window resize can never leave the sheet off-screen.
 const view = { scale: 1, x: 0, y: 0 };
 const FINISHED = new Set(["succeeded", "partial", "failed", "planned"]);
+const OPEN_STATES = new Set(["queued", "running"]);
 
 function applyView() {
   $("canvas-inner").style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
@@ -141,18 +167,24 @@ async function loadHealth() {
     $("version").textContent = "v" + health.version;
     const policy = health.network.policy;
     const net = $("pill-network");
-    net.textContent = policy === "loopback-only" ? "الشبكة: مقفولة" : "الشبكة: مسموح " + (health.network.allowed_hosts || []).join(", ");
+    net.textContent = policy === "loopback-only" ? "network: blocked" : "network: allowed " + (health.network.allowed_hosts || []).join(", ");
     net.className = "pill " + (policy === "loopback-only" ? "ok" : "warn");
     const online = health.online || {};
     const provider = $("pill-provider");
-    provider.textContent = online.provider ? `${online.provider}${online.key_configured ? " · مفتاح في الذاكرة" : " · بدون مفتاح"}` : "بدون مزوّد";
+    provider.textContent = online.provider ? `${online.provider}${online.key_configured ? " - key in memory" : " - no key"}` : "no provider";
     provider.className = "pill " + (online.key_configured ? "ok" : "");
     const mode = $("pill-mode");
-    mode.textContent = online.mode === "public_demo" ? "وضع العرض العام" : "وضع الشركة: أوفلاين";
+    mode.textContent = online.mode === "public_demo" ? "public demo mode" : "company mode: offline";
     mode.className = "pill " + (online.mode === "public_demo" ? "warn" : "ok");
-    $("st-queue").textContent = health.pool ? `تشغيل ${health.pool.running} · انتظار ${health.pool.queued}` : "";
+    const pool = health.pool || {};
+    const limits = pool.limits || {};
+    $("pill-pool").textContent = pool.tracked === undefined ? "pool: -" :
+      `running ${pool.running} - queued ${pool.queued}`;
+    $("pill-pool").title = Object.entries(limits).map(([name, size]) => `${name}: ${size}`).join("  ");
+    $("st-queue").textContent = pool.tracked === undefined ? "" :
+      `pool: ${pool.running} running, ${pool.queued} queued (limits ${Object.entries(limits).map(([n, s]) => n + " " + s).join(", ")})`;
   } catch (error) {
-    $("pill-network").textContent = "تعذّر الاتصال بالـAPI";
+    $("pill-network").textContent = "API unreachable";
     $("pill-network").className = "pill bad";
   }
 }
@@ -160,22 +192,132 @@ async function loadHealth() {
 // -- job plumbing ------------------------------------------------------
 function renderStatusBar() {
   const job = state.job;
-  if (!job) { $("st-job").textContent = "—"; return; }
+  if (!job) { $("st-job").textContent = "-"; return; }
   $("st-job").textContent = job.job_id;
-  $("st-state").textContent = "الحالة: " + job.state;
-  $("st-stage").textContent = job.stage ? "المرحلة: " + job.stage : "";
-  $("st-units").textContent = job.units ? "الوحدات: " + job.units : "";
+  $("st-state").textContent = "state: " + (job.state || "-");
+  $("st-stage").textContent = job.stage ? "stage: " + job.stage : "";
+  $("st-units").textContent = job.units ? "units: " + job.units : "";
   const summary = job.spec_summary || {};
-  $("st-ops").textContent = summary.op_count ? `عناصر: ${summary.op_count}` : "";
-  if (job.queue) $("st-queue").textContent = `طابور: ${job.queue.state || ""} (${job.queue.resource || ""})`;
+  $("st-ops").textContent = summary.op_count ? `items: ${summary.op_count}` : "";
+  const page = state.formats && state.formats.page;
+  $("st-sheet").textContent = page && page.width_mm
+    ? `sheet: ${page.width_mm} x ${page.height_mm} mm${page.exact ? "" : " (unitless, 1 unit = 1 mm)"}` : "";
+  const queue = job.queue || {};
+  const progress = job.progress || {};
+  const bits = [];
+  if (queue.state) bits.push(`queue: ${queue.state} on ${queue.resource || "local"}`);
+  if (job.state === "queued") bits.push("waiting; no percentage until it starts");
+  else if (progress.percent !== undefined) {
+    bits.push(`${progress.percent}%${progress.total ? ` (${progress.done}/${progress.total} sections)` : ""}` +
+      `${progress.verified ? " - artifact written" : ""}`);
+  }
+  if (queue.queue_reason && job.state === "queued") bits.push(queue.queue_reason);
+  $("st-queue").textContent = bits.join(" - ");
+}
+function jobBadge(job) {
+  const queue = job.queue || {};
+  if (job.state === "queued") return "queued";
+  if (job.state === "running") return "running";
+  return job.state || "?";
+}
+function renderStartJobs(jobs) {
+  const active = jobs.filter((job) => OPEN_STATES.has(job.state)).length;
+  $("start-note").textContent = active ? `${active} active` : "";
+  $("start-jobs").innerHTML = jobs.length ? jobs.slice(0, 4).map((job) => {
+    const queue = job.queue || {};
+    const why = job.state === "queued" && queue.queue_reason ? queue.queue_reason
+      : job.state === "failed" ? String(job.error || "").slice(0, 90) : "";
+    return `<button class="start-job" type="button" data-job="${esc(job.job_id)}">
+      <span class="badge ${esc(jobBadge(job))}">${esc(jobBadge(job))}</span>
+      <span class="name">${esc(job.title || job.job_id)}</span>
+      <span class="why">${esc(why)}</span></button>`;
+  }).join("") : '<span class="muted">No jobs yet. The first run opens the workspace.</span>';
+  $("start-jobs").querySelectorAll("[data-job]").forEach((node) => {
+    node.addEventListener("click", async () => {
+      setView("workspace");
+      await loadJob(node.dataset.job);
+    });
+  });
+}
+function renderJobs(list) {
+  const jobs = list || [];
+  renderStartJobs(jobs);
+  const open = jobs.filter((job) => OPEN_STATES.has(job.state)).length;
+  const running = jobs.filter((job) => job.state === "running").length;
+  const queued = jobs.filter((job) => job.state === "queued").length;
+  $("pill-pool").textContent = `running ${running} - queued ${queued}`;
+  $("pill-pool").className = "pill " + (running + queued ? "warn" : "ok");
+  $("jobs-note").textContent = open ? `${open} active` : "";
+  $("jobs").innerHTML = jobs.length ? jobs.map((job) => {
+    const queue = job.queue || {};
+    const elapsed = job.state === "queued" ? `waiting ${ago(queue.queued_at || job.created_at)}`
+      : job.state === "running" ? `running ${ago(queue.started_at || job.created_at)}`
+        : `finished in ${ago(queue.finished_at || job.created_at)}`;
+    const reason = job.state === "queued" && queue.queue_reason ? queue.queue_reason : "";
+    const progress = job.progress || {};
+    const bar = job.state === "queued"
+      ? '<div class="bar-track queued"><span>waiting</span></div>'
+      : (progress.percent === undefined ? ""
+        : `<div class="bar-track"><i style="width:${Math.max(0, Math.min(100, progress.percent))}%"></i>
+           <span>${progress.percent}%${progress.total ? ` - ${progress.done}/${progress.total} sections` : ""}
+           ${progress.verified ? " - artifact written" : ""}</span></div>`);
+    const skipped = job.sections_skipped ? ` - ${job.sections_skipped} section(s) not run` : "";
+    return `<div class="item ${state.job && state.job.job_id === job.job_id ? "on" : ""}" data-job="${esc(job.job_id)}">
+      <div class="t"><span><span class="dot ${esc(jobBadge(job))}"></span> ${esc(job.title || job.job_id)}</span>
+        <span class="badge ${esc(jobBadge(job))}">${esc(jobBadge(job))}</span></div>
+      ${bar}
+      <div class="s">${esc(job.backend || "")} - ${esc(job.kind || "job")} - ${esc(elapsed)}${esc(skipped)}
+        ${reason ? `<br><span class="why">${esc(reason)}</span>` : ""}
+        ${job.error ? `<br><span class="why bad-text">${esc(String(job.error).slice(0, 180))}</span>` : ""}</div>
+    </div>`;
+  }).join("") : '<div class="muted">No jobs yet.</div>';
+  $("jobs").querySelectorAll("[data-job]").forEach((node) => {
+    node.addEventListener("click", () => loadJob(node.dataset.job));
+  });
+}
+async function loadJobs() {
+  try {
+    const data = await api("/api/jobs?limit=12");
+    renderJobs(data.jobs || []);
+  } catch (error) { $("jobs").textContent = error.message; }
+}
+// A failed job says what happened and what to do about it, in the same panel
+// that started it. A timeout is a slow run; a refused connection is a missing
+// service. The words differ because the remedies differ.
+function renderJobHelp(job) {
+  const node = $("job-help");
+  const error = (job && job.error) || "";
+  if (!error) {
+    node.hidden = true;
+    node.textContent = "";
+    return;
+  }
+  let text = "";
+  if (/did not finish within/.test(error)) {
+    text = "Slow run, not a missing service: the local model took the request and did not answer before the " +
+      "deadline. Raise the model deadline (Draw panel, or planner.timeout in the config), use a smaller model, " +
+      "or run the text as a folder project so each section gets its own call. Nothing was sent anywhere.";
+  } else if (/did not answer/.test(error)) {
+    text = "The local model server did not answer at all. Start it (ollama serve), use Check model, then run the " +
+      "job again.";
+  } else if (/no section could be drawn/.test(error)) {
+    text = "No section could be drawn, so there is no sheet to show. Each section in the list says why; nothing " +
+      "was invented to fill the gap.";
+  } else {
+    text = "The job failed. The message above is the exact reason from this run.";
+  }
+  node.textContent = text;
+  node.hidden = false;
 }
 async function loadJob(jobOrId) {
   const job = typeof jobOrId === "string" ? await api(`/api/jobs/${encodeURIComponent(jobOrId)}`) : jobOrId;
   state.job = job;
   state.section = null;
   renderStatusBar();
+  renderJobHelp(job);
   renderSections();
   loadLog(job.job_id);
+  loadExports(job.job_id);
   const sections = job.sections || [];
   const first = sections.find((s) => s.status === "planned") || sections[0];
   if (first) { await selectSection(first.id); }
@@ -183,92 +325,139 @@ async function loadJob(jobOrId) {
   else { showSvg("", job.title || job.job_id); }
   loadJobs();
 }
-async function pollJob(jobId) {
-  if (state.poll) clearInterval(state.poll);
-  const started = Date.now();
-  return new Promise((resolve) => {
-    const tick = async () => {
-      try {
-        const job = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
-        state.job = job;
-        renderStatusBar();
-        if (FINISHED.has(job.state)) {
-          clearInterval(state.poll); state.poll = null;
-          await loadJob(job);
-          resolve(job);
-        } else if (Date.now() - started > 180000) {
-          clearInterval(state.poll); state.poll = null;
-          setStatus("status", "الوظيفة لسه شغالة؛ تابعها من آخر الوظائف.", "warn");
-          resolve(job);
-        }
-      } catch (error) {
-        clearInterval(state.poll); state.poll = null;
-        setStatus("status", error.message, "error");
-        resolve(null);
+// One ticker keeps every job row live, so several jobs can be watched at once.
+function startTicker() {
+  if (state.ticker) return;
+  state.ticker = setInterval(async () => {
+    await loadJobs();
+    const job = state.job;
+    if (!job || !OPEN_STATES.has(job.state)) return;
+    try {
+      const fresh = await api(`/api/jobs/${encodeURIComponent(job.job_id)}`);
+      state.job = fresh;
+      renderStatusBar();
+      if (!OPEN_STATES.has(fresh.state)) {
+        await loadJob(fresh);
+      } else {
+        if (fresh.sections && fresh.sections.length) renderSections();
+        renderJobHelp(fresh);
       }
-    };
-    tick();
-    state.poll = setInterval(tick, 700);
-  });
+    } catch (error) { /* the next tick retries */ }
+  }, 1200);
+}
+async function pollJob(jobId) {
+  const started = Date.now();
+  while (Date.now() - started < 900000) {
+    const job = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+    state.job = job;
+    renderStatusBar();
+    if (FINISHED.has(job.state)) {
+      await loadJob(job);
+      return job;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 700));
+  }
+  return null;
 }
 
-// -- demo projects -----------------------------------------------------
-async function loadDemos() {
+// -- exports -----------------------------------------------------------
+async function loadExports(jobId) {
+  state.formats = null;
+  ["exp-svg", "exp-dxf", "exp-png"].forEach((id) => { $(id).disabled = true; });
+  $("export-note").textContent = "";
+  if (!jobId) return;
   try {
-    const data = await api("/api/demo/projects");
-    state.demo = data.projects || [];
-    $("demo-list").innerHTML = state.demo.map((item) => `
-      <div class="item" data-demo="${esc(item.name)}">
-        <div class="t"><span>${esc(item.title)}</span>
-          <button class="go" data-run="${esc(item.name)}" type="button">شغّل</button></div>
-        <div class="s">${esc(item.description)}</div>
-        <div class="s"><span class="chip ${esc(item.content)}">${esc(item.content)}</span>
-          <span class="chip">${esc((item.expectations || []).map((e) => e.state).join(" / "))}</span></div>
-      </div>`).join("") || '<div class="muted">لا أمثلة.</div>';
-    $("demo-list").querySelectorAll("button[data-run]").forEach((button) => {
-      button.addEventListener("click", () => runDemo(button.dataset.run));
+    const data = await api(`/api/jobs/${encodeURIComponent(jobId)}/export/formats`);
+    state.formats = data;
+    const byId = Object.fromEntries((data.formats || []).map((row) => [row.id, row]));
+    $("exp-svg").disabled = !(byId.svg && byId.svg.available);
+    $("exp-dxf").disabled = !(byId.dxf && byId.dxf.available);
+    $("exp-png").disabled = !(byId.png && byId.png.available);
+    const page = data.page || {};
+    $("export-note").textContent = page.width_mm
+      ? `Exports: SVG and DXF are files of this drawing (sheet ${page.width_mm} x ${page.height_mm} mm); ` +
+        `PNG is a browser render. No PDF export in this build. ` +
+        (byId.dxf && byId.dxf.available ? "" : "No DXF: this job has no drawing spec. ")
+        + "No DGN is written by this build."
+      : "Exports: nothing to export yet.";
+    $("st-sheet").textContent = page.width_mm ? `sheet: ${page.width_mm} x ${page.height_mm} mm${page.exact ? "" : " (unitless, 1 unit = 1 mm)"}` : "";
+  } catch (error) {
+    $("export-note").textContent = "Exports unavailable: " + error.message;
+  }
+}
+function download(path) {
+  const link = document.createElement("a");
+  link.href = path;
+  link.rel = "noopener";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+$("exp-svg").addEventListener("click", () => {
+  if (!state.job) return;
+  download(`/api/jobs/${encodeURIComponent(state.job.job_id)}/export/svg`);
+  setStatus("status", "SVG download started.", "ok");
+});
+$("exp-dxf").addEventListener("click", () => {
+  if (!state.job) return;
+  download(`/api/jobs/${encodeURIComponent(state.job.job_id)}/export/dxf`);
+  setStatus("status", "DXF download started (built from this drawing's spec).", "ok");
+});
+$("exp-png").addEventListener("click", async () => {
+  if (!state.job) return;
+  try {
+    const svgText = await api(`/api/jobs/${encodeURIComponent(state.job.job_id)}/preview`);
+    const image = new Image();
+    const blob = new Blob([svgText], { type: "image/svg+xml;charset=utf-8" });
+    const objectUrl = URL.createObjectURL(blob);
+    await new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = () => reject(new Error("the browser could not render this drawing"));
+      image.src = objectUrl;
     });
-  } catch (error) {
-    $("demo-list").textContent = error.message;
-  }
-}
-async function runDemo(name) {
-  setStatus("status", "جارٍ تشغيل المثال…");
-  try {
-    const status = await api("/api/demo/run?async=1", { method: "POST", body: JSON.stringify({
-      project: name, backend: $("backend").value, planner: $("planner").value, model: $("model").value.trim(),
-      dry_run: false }) });
-    await pollJob(status.job_id);
-    const job = state.job || {};
-    setStatus("status", `المثال: ${job.state || ""}`, job.state === "failed" ? "warn" : "ok");
-  } catch (error) {
-    setStatus("status", error.message, "error");
-  }
-}
+    const width = image.naturalWidth || 1800;
+    const height = image.naturalHeight || 1200;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(width * 2);
+    canvas.height = Math.round(height * 2);
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    URL.revokeObjectURL(objectUrl);
+    const link = document.createElement("a");
+    link.href = canvas.toDataURL("image/png");
+    link.download = `${state.job.job_id}.png`;
+    link.click();
+    setStatus("status", "PNG download started (browser render at 2x).", "ok");
+  } catch (error) { setStatus("status", error.message, "error"); }
+});
 
 // -- sections ----------------------------------------------------------
 const REASON_LABEL = {
-  local_ok: "اترسم محليًا", engine_unsupported: "حد في برنامج الرسم نفسه",
-  local_planning_failure: "المخطّط المحلي مش قادر يقرأ القسم",
-  local_unavailable: "الموديل المحلي مش بيرد", local_refused: "الموديل المحلي رفض",
-  missing_input: "ناقص مقاس أو بيانات", not_configured: "مفيش مخطّط",
-  content_private: "محتوى شركة",
+  local_ok: "drawn locally", engine_unsupported: "the drawing program cannot draw this",
+  local_planning_failure: "the local planner could not read this section",
+  local_unavailable: "the local model did not answer",
+  local_timeout: "the local model ran past its deadline",
+  local_refused: "the local model refused the request",
+  missing_input: "a dimension or value is missing", not_configured: "no planner is configured",
+  content_private: "company content",
 };
 function renderSections() {
   const job = state.job;
   const sections = (job && job.sections) || [];
   if (!sections.length) {
-    $("sections").innerHTML = '<div class="muted">شغّل مثالًا أو مشروعًا لعرض الأقسام.</div>';
+    $("sections").innerHTML = '<div class="muted">Run a job to see its sections.</div>';
     return;
   }
   $("sections").innerHTML = sections.map((section) => {
     const routing = section.routing || {};
     const label = REASON_LABEL[routing.reason] || routing.reason || section.status;
     const record = section.online_record;
-    const extra = record ? ` · ${record.status}` : "";
+    const extra = record ? ` - ${record.status}` : "";
     return `<div class="item ${state.section === section.id ? "on" : ""}" data-section="${esc(section.id)}">
       <div class="t"><span><span class="dot ${esc(section.status)}"></span> ${esc(section.title || section.id)}</span></div>
-      <div class="s">${esc(section.id)} · ${esc(section.status)}${esc(extra)}<br>${esc(label)}</div></div>`;
+      <div class="s">${esc(section.id)} - ${esc(section.status)}${esc(extra)}<br>${esc(label)}</div></div>`;
   }).join("");
   $("sections").querySelectorAll("[data-section]").forEach((node) => {
     node.addEventListener("click", () => selectSection(node.dataset.section));
@@ -285,11 +474,33 @@ async function selectSection(sectionId) {
   $("section-detail").hidden = false;
   $("sec-title").textContent = `${section.title || section.id}`;
   rows("sec-meta", [
-    ["المعرّف", section.id], ["الحالة", section.status], ["المخطّط", section.planner || "—"],
-    ["الموديل", section.model || "—"], ["عناصر", section.op_count || 0],
-    ["السبب", REASON_LABEL[(section.routing || {}).reason] || (section.routing || {}).reason_text || "—"],
-    ["تفصيل", (section.routing || {}).reason_text || ""], ["خطأ", section.error || ""],
+    ["Id", section.id], ["Status", section.status], ["Planner", section.planner || "-"],
+    ["Model", section.model || "-"], ["Items", section.op_count || 0],
+    ["Reason", REASON_LABEL[(section.routing || {}).reason] || (section.routing || {}).reason_text || "-"],
+    ["Detail", (section.routing || {}).reason_text || ""], ["Error", section.error || ""],
+    ["Prompt shortened", section.truncated ? "yes: the approved text was longer than the model's share" : ""],
   ]);
+  const help = $("sec-help");
+  const failure = section.failure || (section.routing || {}).reason;
+  const hints = {
+    local_timeout: "This is a slow run, not a missing service: the model server took the request and did not finish " +
+      "before the deadline. Raise the model deadline in the Draw panel (or planner.timeout in the config), use a " +
+      "smaller model, or split the text into more sections so each call is smaller. Nothing was sent anywhere.",
+    local_unavailable: "The local model server did not answer at all. Start it (ollama serve) and use Check model, " +
+      "then run the job again.",
+    missing_input: "The approved text has no dimension for this shape. Add the value to the source file; neither the " +
+      "local model nor a provider is allowed to invent one.",
+    engine_unsupported: "The chosen drawing program cannot draw this. Choose a backend that supports it; a provider " +
+      "cannot change an engine limit.",
+    content_private: "This section comes from company or unlabelled content, so it never leaves this machine.",
+  };
+  if (hints[failure]) {
+    help.textContent = hints[failure];
+    help.hidden = false;
+  } else {
+    help.textContent = "";
+    help.hidden = true;
+  }
   renderOnline(section);
   let svg = "";
   const hasOnline = (section.online_record || {}).status === "sent";
@@ -313,33 +524,36 @@ function renderOnline(section) {
   const online = state.online;
   const routing = section.routing || {};
   const record = section.online_record;
-  if (!online) { target.innerHTML = '<p class="muted">جارٍ تحميل حالة المزوّد…</p>'; return; }
+  if (!online) { target.innerHTML = '<p class="muted">Loading provider state...</p>'; return; }
   if (online.company_mode) {
-    target.innerHTML = `<h4>مسار المزوّد</h4>
-      <p class="why">وضع الشركة: مفيش أي مسار إرسال. القسم ده مش بيخرج من الجهاز، حتى لو فيه مفتاح محفوظ.</p>
+    target.innerHTML = `<h4>Provider path</h4>
+      <p class="why">Company mode: there is no send path at all. This section does not leave the machine, even if a
+      key is stored.</p>
       <p class="why">${esc(routing.why || "")}</p>`;
     return;
   }
   const eligible = routing.action === "offer_online" || Boolean(record);
   if (!eligible) {
-    target.innerHTML = `<h4>مسار المزوّد</h4>
-      <p class="why">${esc(routing.why || "مش مؤهل للإرسال.")}</p>
+    target.innerHTML = `<h4>Provider path</h4>
+      <p class="why">${esc(routing.why || "Not eligible to be sent.")}</p>
       ${routing.blockers && routing.blockers.length ? `<ul class="blockers">${blockerList(routing.blockers)}</ul>` : ""}`;
     return;
   }
   const sendPath = online.send_path || { available: false, blockers: [] };
-  const head = `<h4>مراجعة الإرسال</h4>
+  const head = `<h4>Review before sending</h4>
     <p class="why">${esc(routing.why || "")}</p>
     <div class="meta">
-      <div class="row"><span>المزوّد</span><strong>${esc(online.provider.label || online.provider.provider)} · ${esc(online.provider.host)}</strong></div>
-      <div class="row"><span>الموديل</span><strong dir="ltr">${esc(online.provider.model)}</strong></div>
-      <div class="row"><span>الوجهة</span><strong dir="ltr">${esc(online.provider.chat_url)}</strong></div>
+      <div class="row"><span>Provider</span><strong>${esc(online.provider.label || online.provider.provider)} - ${esc(online.provider.host)}</strong></div>
+      <div class="row"><span>Model</span><strong dir="ltr">${esc(online.provider.model)}</strong></div>
+      <div class="row"><span>Destination</span><strong dir="ltr">${esc(online.provider.chat_url)}</strong></div>
+      <div class="row"><span>Output mode</span><strong>${esc(online.provider.response_format || "json_schema")}</strong></div>
     </div>`;
   if (!record) {
     target.innerHTML = `${head}
       ${sendPath.available ? "" : `<ul class="blockers">${blockerList(sendPath.blockers)}</ul>`}
-      <div class="actions"><button id="online-prepare" type="button" ${sendPath.available ? "" : "disabled"}>جهّز الطلب للمراجعة</button></div>
-      <p class="why">مفيش إرسال تلقائي: بتجهّز البصمة، تراجع النص بالحرف، توافق على البصمة، وبعدها تبعت مرة واحدة.</p>`;
+      <div class="actions"><button id="online-prepare" type="button" ${sendPath.available ? "" : "disabled"}>Prepare the request</button></div>
+      <p class="why">Nothing is sent automatically: you prepare the digest, read the exact text, approve that digest,
+      and then send once.</p>`;
     const button = $("online-prepare");
     if (button) button.addEventListener("click", () => prepareOnline(section.id));
     return;
@@ -347,33 +561,33 @@ function renderOnline(section) {
   const body = record.body || "";
   target.innerHTML = `${head}
     <div class="meta">
-      <div class="row"><span>الحالة</span><strong>${esc(record.status)}</strong></div>
-      <div class="row"><span>تصنيف المحتوى</span><strong>${esc(record.content_class)}</strong></div>
-      <div class="row"><span>الحجم</span><strong>${esc(record.bytes)} بايت</strong></div>
-      <div class="row"><span>البصمة</span><strong class="digest">${esc(record.digest)}</strong></div>
-      ${record.sent_at ? `<div class="row"><span>اتبعت</span><strong>${esc(record.sent_at)}</strong></div>` : ""}
+      <div class="row"><span>Status</span><strong>${esc(record.status)}</strong></div>
+      <div class="row"><span>Content class</span><strong>${esc(record.content_class)}</strong></div>
+      <div class="row"><span>Size</span><strong>${esc(record.bytes)} bytes</strong></div>
+      <div class="row"><span>Digest</span><strong class="digest">${esc(record.digest)}</strong></div>
+      ${record.sent_at ? `<div class="row"><span>Sent</span><strong>${esc(record.sent_at)}</strong></div>` : ""}
     </div>
-    <details><summary>النص اللي هيتبعت بالحرف</summary><pre dir="ltr">${esc(body)}</pre></details>
+    <details><summary>The exact text that would be sent</summary><pre dir="ltr">${esc(body)}</pre></details>
     <div class="actions" id="online-actions"></div>
     <p class="why" id="online-note"></p>`;
   const actions = $("online-actions");
   const note = $("online-note");
   if (record.status === "pending") {
-    actions.innerHTML = `<button id="online-approve" type="button">أوافق على البصمة</button>`;
-    note.textContent = "الموافقة على البصمة دي بس. أي تغيير في النص يغيّر البصمة ويطلب موافقة جديدة.";
+    actions.innerHTML = `<button id="online-approve" type="button">Approve this digest</button>`;
+    note.textContent = "This approves this digest only. Any change to the text changes the digest and needs a new approval.";
     $("online-approve").addEventListener("click", () => approveOnline(section.id, record));
   } else if (record.status === "approved") {
-    actions.innerHTML = `<button id="online-send" type="button" ${sendPath.available ? "" : "disabled"}>أرسل الآن (مرة واحدة)</button>`;
-    note.textContent = sendPath.available ? "الإرسال بيفتح مسار واحد للطلب ده، وبعدها الموافقة بتخلص." :
-      "مسار الإرسال مقفول: " + (sendPath.blockers || []).map((item) => item.text).join(" · ");
+    actions.innerHTML = `<button id="online-send" type="button" ${sendPath.available ? "" : "disabled"}>Send now (once)</button>`;
+    note.textContent = sendPath.available ? "Sending uses this one approval, and then the approval is spent." :
+      "Send path closed: " + (sendPath.blockers || []).map((item) => item.text).join(" - ");
     if (sendPath.available) $("online-send").addEventListener("click", () => sendOnline(section.id, record));
   } else if (record.status === "sent") {
-    actions.innerHTML = `<button id="online-apply" type="button">أعد تركيب المشروع بالرد</button>`;
-    note.textContent = "الرد اتحقق منه واتعرض. إعادة التركيب بتعمل مشروع جديد باللوحة الكاملة.";
+    actions.innerHTML = `<button id="online-apply" type="button">Rebuild the project with the reply</button>`;
+    note.textContent = "The reply was validated and shown. Rebuilding makes a new project with the full sheet.";
     $("online-apply").addEventListener("click", () => applyOnline(section.id));
   } else if (record.status === "failed") {
-    actions.innerHTML = `<button id="online-prepare-again" type="button">جهّز طلب جديد</button>`;
-    note.textContent = "المحاولة دي فشلت ومحصلش أي إعادة تلقائية.";
+    actions.innerHTML = `<button id="online-prepare-again" type="button">Prepare a new request</button>`;
+    note.textContent = "This attempt failed and nothing was retried automatically.";
     $("online-prepare-again").addEventListener("click", () => prepareOnline(section.id));
   }
 }
@@ -392,20 +606,20 @@ async function approveOnline(sectionId, record) {
 }
 async function sendOnline(sectionId, record) {
   try {
-    setStatus("status", "جارٍ الإرسال مرة واحدة…");
+    setStatus("status", "Sending once...");
     const result = await api("/api/online/send", { method: "POST", body: JSON.stringify({
       job_id: state.job.job_id, section_id: sectionId, request_id: record.request_id, digest: record.digest }) });
-    setStatus("status", `تم الإرسال: ${result.op_count} عنصر في الرد.`, "ok");
+    setStatus("status", `Sent: ${result.op_count} items in the reply.`, "ok");
     await reloadJob();
   } catch (error) { setStatus("status", error.message, "error"); await reloadJob(); }
 }
 async function applyOnline(sectionId) {
   try {
-    setStatus("status", "جارٍ إعادة تركيب المشروع…");
+    setStatus("status", "Rebuilding the project...");
     const job = await api("/api/online/apply", { method: "POST", body: JSON.stringify({
       job_id: state.job.job_id, section_id: sectionId }) });
     await loadJob(job.job_id);
-    setStatus("status", `تم التركيب: ${job.state}`, "ok");
+    setStatus("status", `Rebuilt: ${job.state}`, "ok");
   } catch (error) { setStatus("status", error.message, "error"); }
 }
 async function reloadJob() {
@@ -425,18 +639,34 @@ async function loadProvider() {
     const data = await api("/api/provider");
     state.online = data;
     state.provider = data.provider;
+    const catalog = data.catalog || [];
     const select = $("provider-select");
-    select.innerHTML = (data.catalog || []).map((item) =>
-      `<option value="${esc(item.id)}">${esc(item.label)} — ${esc(item.host)}</option>`).join("");
+    select.innerHTML = catalog.map((item) =>
+      `<option value="${esc(item.id)}">${esc(item.label)} - ${esc(item.host)}</option>`).join("");
     if (data.provider.provider) select.value = data.provider.provider;
     $("provider-model").value = data.provider.model || "";
     $("provider-key").value = "";
+    const examples = [...new Set(catalog.flatMap((item) => item.example_models || []))];
+    $("provider-models").innerHTML = examples.map((model) => `<option value="${esc(model)}"></option>`).join("");
+    $("provider-catalog").innerHTML = catalog.map((item) => {
+      const models = (item.example_models || []).length
+        ? `<span dir="ltr">${esc(item.example_models.join(", "))}</span>`
+        : "no model id listed here";
+      return `<div class="row"><span>${esc(item.label)}</span><strong>
+        <span dir="ltr">${esc(item.chat_url)}</span><br>
+        output: ${esc(item.response_format)} - ${esc(item.compat)}<br>
+        models: ${models}${item.models_doc ? ` - <a href="${esc(item.models_doc)}" target="_blank" rel="noreferrer noopener">provider model list</a>` : ""}
+        ${item.docs ? ` - <a href="${esc(item.docs)}" target="_blank" rel="noreferrer noopener">docs</a>` : ""}
+        </strong></div>`;
+    }).join("") + `<p class="hint">Fixed destinations only: there is no URL field anywhere. No provider here has been
+      called from this build, so the endpoint and model id are what the provider documents, not a tested result.</p>`;
     const blockers = (data.send_path && data.send_path.blockers) || [];
     rows("provider-state", [
-      ["الوضع", data.company_mode ? "وضع الشركة (أوفلاين)" : "وضع العرض العام"],
-      ["المفتاح", data.provider.key_configured ? "محفوظ في ذاكرة هذا التشغيل" : "غير موجود"],
-      ["مسار الإرسال", data.send_path.available ? "مفتوح" : "مقفول"],
-      ["حد الإرسال", `${data.limits.max_sends_per_run} في التشغيل`],
+      ["Mode", data.company_mode ? "company mode (offline)" : "public demo mode"],
+      ["Key", data.provider.key_configured ? "held in this run's memory" : "not set"],
+      ["Send path", data.send_path.available ? "open" : "closed"],
+      ["Send limit", `${data.limits.max_sends_per_run} per run`],
+      ["Output mode", data.provider.response_format || "-"],
     ]);
     $("provider-state").innerHTML += blockers.length
       ? `<ul class="blockers">${blockerList(blockers)}</ul>` : "";
@@ -448,12 +678,12 @@ async function loadProvider() {
 }
 $("provider-save").addEventListener("click", async () => {
   const key = $("provider-key").value;
-  if (!key) { setStatus("provider-status", "اكتب المفتاح الأول.", "error"); return; }
+  if (!key) { setStatus("provider-status", "Enter the key first.", "error"); return; }
   try {
     await api("/api/provider", { method: "POST", body: JSON.stringify({
       provider: $("provider-select").value, model: $("provider-model").value.trim(), key }) });
     $("provider-key").value = "";
-    setStatus("provider-status", "اتحفظ في الذاكرة. مش بيتكتب على القرص.", "ok");
+    setStatus("provider-status", "Saved in memory. Nothing was written to disk.", "ok");
     await loadProvider();
     await reloadJob();
   } catch (error) { setStatus("provider-status", error.message, "error"); }
@@ -461,7 +691,7 @@ $("provider-save").addEventListener("click", async () => {
 $("provider-clear").addEventListener("click", async () => {
   try {
     await api("/api/provider/clear", { method: "POST", body: JSON.stringify({}) });
-    setStatus("provider-status", "اتمسح من الذاكرة.", "ok");
+    setStatus("provider-status", "Cleared from memory.", "ok");
     await loadProvider();
     await reloadJob();
   } catch (error) { setStatus("provider-status", error.message, "error"); }
@@ -473,20 +703,20 @@ async function loadHistory() {
     const data = await api("/api/history");
     const s = data.status;
     rows("history-state", [
-      ["الحالة", s.state], ["المصدر", s.source], ["المكان", s.path || "غير مضبوط"],
-      ["آخر فهرسة", s.indexed_at || "ولا مرة"], ["ملفات", s.files_indexed],
-      ["صيغ", Object.entries(s.formats || {}).map(([k, v]) => `${k}:${v}`).join(" · ")],
-      ["حدود", `ملف ${s.limits.max_files} · ${s.limits.max_file_bytes} بايت/ملف · عمق ${s.limits.max_depth}`],
-      ["ملاحظة", s.reason || ""],
+      ["State", s.state], ["Source", s.source], ["Location", s.path || "not set"],
+      ["Last index", s.indexed_at || "never"], ["Files", s.files_indexed],
+      ["Formats", Object.entries(s.formats || {}).map(([k, v]) => `${k}:${v}`).join(" - ")],
+      ["Limits", `${s.limits.max_files} files - ${s.limits.max_file_bytes} bytes/file - depth ${s.limits.max_depth}`],
+      ["Note", s.reason || ""],
     ]);
     setStatus("history-status", s.state === "ready" ? "" : s.reason, s.state === "ready" ? "" : "warn");
   } catch (error) { setStatus("history-status", error.message, "error"); }
 }
 $("history-refresh").addEventListener("click", async () => {
   try {
-    setStatus("history-status", "جارٍ الفهرسة…");
+    setStatus("history-status", "Indexing...");
     const result = await api("/api/history/refresh", { method: "POST", body: JSON.stringify({}) });
-    setStatus("history-status", `اتفهرس ${result.indexed} ملف.`, "ok");
+    setStatus("history-status", `Indexed ${result.indexed} files.`, "ok");
     await loadHistory();
   } catch (error) { setStatus("history-status", error.message, "error"); }
 });
@@ -497,8 +727,8 @@ $("history-search").addEventListener("click", async () => {
     const data = await api(`/api/history/search?q=${encodeURIComponent(query)}&limit=5`);
     const block = (title, items) => `<div class="rail-head">${title}</div>` + (items.length
       ? items.map((item) => `<div class="row"><span>${esc(item.title)}</span><strong>${esc(item.id)}</strong></div>`).join("")
-      : '<div class="muted">لا نتائج</div>');
-    $("history-results").innerHTML = block("أرشيف الشركة", data.company || []) + block("فهرس هذا الجهاز", data.local || [])
+      : '<div class="muted">No results</div>');
+    $("history-results").innerHTML = block("Company archive", data.company || []) + block("This machine's index", data.local || [])
       + (data.note ? `<div class="muted">${esc(data.note)}</div>` : "");
   } catch (error) { $("history-results").textContent = error.message; }
 });
@@ -512,8 +742,8 @@ async function loadLibrary() {
       <div class="row"><span><input type="checkbox" data-ref="${esc(ref.id)}" ${state.chosen.has(ref.id) ? "checked" : ""}>
         ${esc(ref.title)} <span class="chip ${esc(ref.content_class)}">${esc(ref.content_class)}</span>
         <span class="chip ${esc(ref.kind)}">${esc(ref.kind)}</span></span>
-        <button class="go" data-remove="${esc(ref.id)}" type="button">احذف</button></div>`).join("")
-      : '<div class="muted">مكتبتك فاضية.</div>';
+        <button class="go" data-remove="${esc(ref.id)}" type="button">Remove</button></div>`).join("")
+      : '<div class="muted">Your library is empty.</div>';
     $("ref-list").querySelectorAll("input[data-ref]").forEach((box) => box.addEventListener("change", () => {
       if (box.checked) state.chosen.add(box.dataset.ref); else state.chosen.delete(box.dataset.ref);
       renderChosen();
@@ -527,8 +757,8 @@ async function loadLibrary() {
       } catch (error) { setStatus("ref-status", error.message, "error"); }
     }));
     const limits = data.limits || {};
-    $("ref-limits").innerHTML = `<div class="muted">الحدود: ${limits.max_references} مرجع · ${limits.max_file_bytes} بايت للملف ·
-      ${limits.max_files_per_import} ملفات في المرة · صيغ: ${(data.formats || []).join(" ")}</div>`;
+    $("ref-limits").innerHTML = `<div class="muted">Limits: ${limits.max_references} references - ${limits.max_file_bytes} bytes per file -
+      ${limits.max_files_per_import} files per import - formats: ${(data.formats || []).join(" ")}</div>`;
     $("ref-fetch-row").hidden = !(state.online && state.online.mode === "public_demo");
     renderChosen();
   } catch (error) { setStatus("ref-status", error.message, "error"); }
@@ -536,7 +766,7 @@ async function loadLibrary() {
 function renderChosen() {
   const ids = [...state.chosen];
   $("ref-chosen").innerHTML = ids.length ? ids.map((id) => `<span class="chip">${esc(id)}</span>`).join(" ")
-    : '<span class="muted">مفيش مراجع مختارة. المشروع بيمشي من غيرها.</span>';
+    : '<span class="muted">No references chosen. The project runs without them.</span>';
 }
 $("ref-files").addEventListener("change", () => { $("ref-upload").disabled = !$("ref-files").files.length; });
 $("ref-upload").addEventListener("click", async () => {
@@ -546,11 +776,11 @@ $("ref-upload").addEventListener("click", async () => {
     const payload = await Promise.all(files.map((file) => new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve({ name: file.name, data: String(reader.result).split(",")[1] || "" });
-      reader.onerror = () => reject(new Error("تعذّر قراءة " + file.name));
+      reader.onerror = () => reject(new Error("could not read " + file.name));
       reader.readAsDataURL(file);
     })));
     await api("/api/library/upload", { method: "POST", body: JSON.stringify({ files: payload, content_class: "company" }) });
-    setStatus("ref-status", `اتضاف ${payload.length} ملف. محتوى الشركة بيتقرأ محليًا بس.`, "ok");
+    setStatus("ref-status", `Added ${payload.length} files. Company content is read locally only.`, "ok");
     $("ref-files").value = "";
     $("ref-upload").disabled = true;
     await loadLibrary();
@@ -561,7 +791,7 @@ $("ref-add-path").addEventListener("click", async () => {
   if (!path) return;
   try {
     await api("/api/library/paths", { method: "POST", body: JSON.stringify({ paths: [path] }) });
-    setStatus("ref-status", "اتقرأ من الفولدر المعتمد. الأصل مش اتعدّل.", "ok");
+    setStatus("ref-status", "Read from the approved folder. The original was not modified.", "ok");
     $("ref-path").value = "";
     await loadLibrary();
   } catch (error) { setStatus("ref-status", error.message, "error"); }
@@ -570,7 +800,7 @@ $("ref-add-link").addEventListener("click", async () => {
   try {
     await api("/api/library/link", { method: "POST", body: JSON.stringify({
       url: $("ref-url").value.trim(), title: $("ref-title").value.trim() }) });
-    setStatus("ref-status", "الرابط اتحفظ كبيانات. مش بيتحمّل.", "ok");
+    setStatus("ref-status", "The link is stored as data. It is not fetched.", "ok");
     $("ref-url").value = ""; $("ref-title").value = "";
     await loadLibrary();
   } catch (error) { setStatus("ref-status", error.message, "error"); }
@@ -581,97 +811,166 @@ $("ref-fetch-prepare").addEventListener("click", async () => {
     const record = await api("/api/library/fetch/prepare", { method: "POST", body: JSON.stringify({ url }) });
     state.fetchUrl = url; state.fetchDigest = record.digest;
     $("ref-fetch-run").disabled = false;
-    setStatus("ref-status", `راجع البصمة ${record.digest.slice(0, 16)}… بعدها وافق للاستيراد مرة واحدة.`, "warn");
+    setStatus("ref-status", `Review digest ${record.digest.slice(0, 16)}... then approve to import once.`, "warn");
   } catch (error) { setStatus("ref-status", error.message, "error"); }
 });
 $("ref-fetch-run").addEventListener("click", async () => {
   try {
     await api("/api/library/fetch/approve", { method: "POST", body: JSON.stringify({ url: state.fetchUrl, digest: state.fetchDigest }) });
     const result = await api("/api/library/fetch/run", { method: "POST", body: JSON.stringify({ url: state.fetchUrl, digest: state.fetchDigest }) });
-    setStatus("ref-status", `اتستورد ${result.chars} حرف من صفحة عامة.`, "ok");
+    setStatus("ref-status", `Imported ${result.chars} characters from a public page.`, "ok");
     $("ref-fetch-run").disabled = true;
     await loadLibrary();
   } catch (error) { setStatus("ref-status", error.message, "error"); }
 });
 
-// -- single request and folder project ---------------------------------
+// -- single request, demo folders and folder projects ------------------
+function jobPayload(extra) {
+  const timeout = Number($("model-timeout").value || state.timeout || 0);
+  return {
+    units: $("units").value, backend: $("backend").value, planner: $("planner").value,
+    model: $("model").value.trim(), timeout: Number.isFinite(timeout) ? Math.max(0, timeout) : 0, ...extra,
+  };
+}
+function describeQueued(status) {
+  const queue = (status && status.queue) || {};
+  return `Queued as ${status.job_id} on the ${queue.resource || "local"} queue. It runs as soon as that slot is free.`;
+}
+function chosenFolders() {
+  const select = $("folder-select");
+  const picked = [...select.selectedOptions].map((option) => option.value).filter(Boolean);
+  const sub = $("project-path").value.trim();
+  if (picked.length && sub) picked[0] = sub;
+  return picked;
+}
+async function runComposer(dryRun, folders, prompt) {
+  setStatus("status", "Reading the chosen folders...");
+  const intake = await api("/api/project/intake", { method: "POST", body: JSON.stringify({ paths: folders }) });
+  state.intake = intake.intake;
+  const dropped = intake.sections_dropped || [];
+  rows("intake-meta", [["Folders", (intake.folders || []).length], ["Files", intake.files_read],
+    ["Requirements", intake.requirements], ["Sections", (intake.sections || []).length],
+    ["Not in brief", dropped.length ? `${dropped.length}: ${dropped.map((item) => item.title).join(", ")}` : ""]]);
+  const conflicts = intake.conflicts || [];
+  if (conflicts.length) {
+    setStatus("project-status", `${conflicts.length} file(s) differ between folders; both were read and nothing was ` +
+      "chosen for you: " + conflicts.map((item) => item.path).join(", "), "warn");
+  } else {
+    setStatus("project-status", `Read ${intake.files_read} files from ${(intake.folders || []).length} folder(s).`, "ok");
+  }
+  const learning = [...state.learning, ...[...state.chosen].map((id) => "ref:" + id)];
+  const status = await api("/api/project/run?async=1", { method: "POST", body: JSON.stringify(jobPayload({
+    intake: state.intake, prompt, planners: [$("planner").value], learning,
+    dry_run: dryRun || $("project-dry").checked })) });
+  setView("workspace");
+  setStatus("status", describeQueued(status));
+  await loadJobs();
+  const job = await pollJob(status.job_id);
+  const skipped = (job && job.sections_skipped) ? ` - ${job.sections_skipped.length} section(s) were not run` : "";
+  setStatus("status", job ? `Finished: ${job.state}${skipped}` : "Failed",
+    job && job.state !== "failed" ? "ok" : "warn");
+  return job;
+}
 async function submit(dryRun) {
   const prompt = $("prompt").value.trim();
-  if (!prompt) { setStatus("status", "اكتب الطلب الأول.", "error"); return; }
-  $("submit").disabled = true; $("dry").disabled = true;
-  setStatus("status", "جارٍ التنفيذ…");
+  const folders = chosenFolders();
+  if (!prompt && !folders.length) {
+    setStatus("status", "Write a request, choose a folder, or both.", "error");
+    return;
+  }
+  if (folders.length) {
+    try { await runComposer(dryRun, folders, prompt); }
+    catch (error) { setStatus("status", error.message, "error"); }
+    return;
+  }
+  setStatus("status", "Submitting...");
   try {
-    const status = await api("/api/jobs?async=1", { method: "POST", body: JSON.stringify({
-      prompt, units: $("units").value, backend: $("backend").value, planner: $("planner").value,
-      model: $("model").value.trim(), dry_run: dryRun }) });
+    const status = await api("/api/jobs?async=1", { method: "POST", body: JSON.stringify(jobPayload({ prompt, dry_run: dryRun })) });
+    setView("workspace");
+    setStatus("status", describeQueued(status));
+    await loadJobs();
     const job = await pollJob(status.job_id);
     const good = job && (job.state === "succeeded" || job.state === "planned");
-    setStatus("status", good ? "تم." : "فشل: " + ((job && job.error) || ""), good ? "ok" : "error");
+    const bad = job && job.state === "failed";
+    setStatus("status", good ? "Done." : bad ? "Failed: " + ((job && job.error) || "") : "Finished: " + (job ? job.state : ""),
+      good ? "ok" : bad ? "error" : "warn");
   } catch (error) { setStatus("status", error.message, "error"); }
-  finally { $("submit").disabled = false; $("dry").disabled = false; }
 }
 $("submit").addEventListener("click", () => submit(false));
 $("dry").addEventListener("click", () => submit(true));
 $("model-check").addEventListener("click", async () => {
   try {
-    setStatus("status", "جارٍ فحص الموديل المحلي…");
+    setStatus("status", "Checking the local model...");
     const report = await api(`/api/model/probe?model=${encodeURIComponent($("model").value.trim())}&timeout=45`);
     rows("model-report", [
-      ["الموديل", report.model || "—"], ["مثبت", report.model_installed === undefined ? "غير معروف" : (report.model_installed ? "نعم" : "لا")],
-      ["صيغة المخطط", report.accepted_profile || "—"], ["جاهز", report.ok ? "نعم" : "لا"],
+      ["Model", report.model || "-"],
+      ["Installed", report.model_installed === undefined ? "unknown" : (report.model_installed ? "yes" : "no")],
+      ["Schema profile", report.accepted_profile || "-"],
+      ["Deadline", report.timeout_s ? report.timeout_s + "s" : "-"],
+      ["Ready", report.ok ? "yes" : "no"],
     ]);
-    setStatus("status", report.ok ? "الموديل جاهز." : (report.error || "الموديل مش جاهز."), report.ok ? "ok" : "error");
+    const detail = report.ok ? "The model is ready." : (report.advice || report.error || "The model is not ready.");
+    setStatus("status", detail, report.ok ? "ok" : "error");
+  } catch (error) { setStatus("status", error.message, "error"); }
+});
+$("timeout-apply").addEventListener("click", () => {
+  const value = Number($("model-timeout").value || 0);
+  state.timeout = Number.isFinite(value) ? Math.max(0, value) : 0;
+  setStatus("status", state.timeout ? `The next job uses a ${state.timeout}s model deadline.` :
+    "The next job uses the configured deadline (planner.timeout).", "ok");
+});
+async function loadDemos() {
+  try {
+    const data = await api("/api/demo/projects");
+    state.demos = data.projects || [];
+    const select = $("demo-select");
+    select.innerHTML = state.demos.map((item) =>
+      `<option value="${esc(item.name)}">${esc(item.title)}</option>`).join("") || '<option value="">No demos</option>';
+    renderDemoMeta();
+    select.addEventListener("change", renderDemoMeta);
+  } catch (error) {
+    $("demo-meta").textContent = error.message;
+  }
+}
+function renderDemoMeta() {
+  const name = $("demo-select").value;
+  const item = state.demos.find((row) => row.name === name);
+  if (!item) { $("demo-meta").innerHTML = '<div class="muted">No demo folders.</div>'; return; }
+  $("demo-meta").innerHTML = `<div class="row"><span>Content</span><strong>${esc(item.content)}</strong></div>
+    <div class="row"><span>Checks</span><strong>${esc((item.expectations || []).map((e) => e.state).join(" / "))}</strong></div>
+    <div class="muted">${esc(item.description)}</div>`;
+}
+$("demo-run").addEventListener("click", async () => {
+  const name = $("demo-select").value;
+  if (!name) return;
+  setStatus("status", "Submitting the demo...");
+  try {
+    const status = await api("/api/demo/run?async=1", { method: "POST", body: JSON.stringify(
+      jobPayload({ project: name, dry_run: false })) });
+    setView("workspace");
+    setStatus("status", describeQueued(status));
+    await loadJobs();
+    const job = await pollJob(status.job_id);
+    setStatus("status", `Demo: ${job ? job.state : "unknown"}`, job && job.state === "failed" ? "warn" : "ok");
   } catch (error) { setStatus("status", error.message, "error"); }
 });
 async function loadRoots() {
   try {
     const data = await api("/api/project/roots");
-    $("roots").innerHTML = (data.roots || []).length ? data.roots.map((root) =>
-      `<div class="row"><span>${esc(root.label)}</span><strong dir="ltr">${esc(root.path)}</strong></div>`).join("")
-      : `<div class="muted">مفيش فولدر معتمد. اعتمده من سطر الأوامر:<br><code dir="ltr">python3 -m cadai.cli approve-root --path &lt;folder&gt; --label demo</code></div>`;
-    if (data.roots && data.roots.length && !$("project-path").value) $("project-path").value = data.roots[0].path;
+    const roots = data.roots || [];
+    $("folder-select").innerHTML = roots.map((root) =>
+      `<option value="${esc(root.path)}"${root.exists ? "" : " disabled"}>${esc(root.label)} - ${esc(root.path)}` +
+      `${root.exists ? "" : " (missing)"}</option>`).join("");
+    const limits = data.limits || {};
+    $("roots").innerHTML = roots.length
+      ? `<div class="muted">Read-only, inside the approved roots. Shared budget: ${limits.max_files} files, ` +
+        `${limits.max_total_bytes} bytes total, depth ${limits.max_depth}.</div>`
+      : `<div class="muted">No approved folder yet. Approve one from the command line:<br>
+        <code dir="ltr">python3 -m cadai.cli approve-root --path &lt;folder&gt; --label demo</code></div>`;
     if (data.model) $("model").value = data.model;
   } catch (error) { $("roots").textContent = error.message; }
 }
-$("read-folder").addEventListener("click", async () => {
-  const path = $("project-path").value.trim();
-  if (!path) { setStatus("project-status", "اكتب مسار فولدر معتمد.", "error"); return; }
-  $("read-folder").disabled = true; $("run-project").disabled = true;
-  try {
-    const data = await api("/api/project/intake", { method: "POST", body: JSON.stringify({ path }) });
-    state.intake = data.intake;
-    rows("intake-meta", [["ملفات", data.files_read], ["متطلبات", data.requirements], ["أقسام", (data.sections || []).length]]);
-    $("run-project").disabled = false;
-    setStatus("project-status", `اتقرأ ${data.files_read} ملف و${(data.sections || []).length} أقسام.`, "ok");
-  } catch (error) { setStatus("project-status", error.message, "error"); }
-  finally { $("read-folder").disabled = false; }
-});
-$("run-project").addEventListener("click", async () => {
-  if (!state.intake) { setStatus("project-status", "اقرأ الفولدر الأول.", "error"); return; }
-  $("run-project").disabled = true;
-  setStatus("project-status", "جارٍ التنفيذ…");
-  try {
-    const learning = [...state.learning, ...[...state.chosen].map((id) => "ref:" + id)];
-    const status = await api("/api/project/run?async=1", { method: "POST", body: JSON.stringify({
-      intake: state.intake, planners: [$("planner").value], model: $("model").value.trim(),
-      learning, dry_run: $("project-dry").checked, backend: $("backend").value }) });
-    const job = await pollJob(status.job_id);
-    setStatus("project-status", job ? `تم: ${job.state}` : "فشل", job && job.state !== "failed" ? "ok" : "warn");
-  } catch (error) { setStatus("project-status", error.message, "error"); }
-  finally { $("run-project").disabled = false; }
-});
-
-// -- history list and log ----------------------------------------------
-async function loadJobs() {
-  try {
-    const data = await api("/api/jobs?limit=8");
-    $("jobs").innerHTML = (data.jobs || []).length ? data.jobs.map((job) =>
-      `<div class="item" data-job="${esc(job.job_id)}"><div class="t"><span><span class="dot ${esc(job.state)}"></span>
-        ${esc(job.title || job.job_id)}</span></div><div class="s">${esc(job.state)} · ${esc(job.backend || "")}</div></div>`).join("")
-      : '<div class="muted">لا وظائف بعد.</div>';
-    $("jobs").querySelectorAll("[data-job]").forEach((node) => node.addEventListener("click", () => loadJob(node.dataset.job)));
-  } catch (error) { $("jobs").textContent = error.message; }
-}
+// -- log ---------------------------------------------------------------
 async function loadLog(jobId) {
   try {
     const data = await api(`/api/jobs/${encodeURIComponent(jobId)}/log?limit=120`);
@@ -688,10 +987,9 @@ async function loadLog(jobId) {
   await loadRoots();
   await loadHistory();
   await loadLibrary();
-  try {
-    const learning = await api("/api/learning?limit=8");
-    state.learning = new Set();
-  } catch (error) { /* the catalog is optional */ }
+  renderSections();
+  setView("start");
+  startTicker();
   try {
     const catalog = await api("/api/learning?limit=30");
     const select = $("ref-fetch-url");
