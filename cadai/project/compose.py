@@ -89,7 +89,10 @@ def compose(sections: Sequence[Mapping[str, Any]], *, units: str, sheet: Mapping
         dy = round(panel_y + padding + title_strip + max(0.0, (content_height - (box[3] - box[1])) / 2) - box[1], 6)
         operations.extend(translate_ops(section["spec"]["operations"], dx, dy))
         operations.extend(frame_ops(panel_x, panel_y, cell_width, cell_height))
-        operations.extend(label_ops(panel_x + padding, panel_y + text_size * 0.6,
+        # The caption baseline sits one text height above the panel's bottom edge.
+        # A baseline closer than that leaves the glyph body straddling the frame
+        # line, and the panel below covers the lower half of the letters.
+        operations.extend(label_ops(panel_x + padding, panel_y + text_size,
                                     section.get("title") or section["id"], height=text_size))
         panels.append(Panel(section_id=str(section.get("id")), title=str(section.get("title") or section.get("id")),
                             x=round(panel_x, 6), y=round(panel_y, 6), width=round(cell_width, 6),

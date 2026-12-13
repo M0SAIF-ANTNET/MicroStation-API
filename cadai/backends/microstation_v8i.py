@@ -28,7 +28,7 @@ import sys
 from pathlib import Path
 
 from ..geometry import bbox
-from .base import ALL_KINDS, Artifact, BackendError, RenderContext
+from .base import Artifact, BackendError, RenderContext
 
 NAME = "microstation_v8i"
 DGN_HEADER = bytes.fromhex("D0CF11E0A1B11AE1")  # V8 compound-file signature; a sanity check, not proof
@@ -55,6 +55,16 @@ def plan_rows(primitives: list[dict]) -> list[str]:
         elif kind == "text":
             rotation = prim.get("rotation", 0) or 0
             rows.append(f"TEXT,{layer},{_fmt(prim['x'])},{_fmt(prim['y'])},{_fmt(prim['height'])},{_fmt(rotation)},{prim['value']}")
+        elif kind == "arc":
+            # The VBA bridge in this package has no arc command, and nothing
+            # here has ever been run against a licensed V8i. Refusing is the
+            # honest answer: writing a circle, or a fan of short lines that the
+            # read-back cannot verify, would report success for a drawing that
+            # is not the one that was asked for.
+            raise BackendError(
+                "the V8i backend cannot draw arcs in this build; use the svg or dxf backend, "
+                "or replace the arc with a polyline of explicit points"
+            )
         else:  # pragma: no cover - guarded by geometry
             raise BackendError(f"the V8i backend cannot draw {kind!r}")
     return rows
@@ -92,7 +102,10 @@ def check_dgn(path: Path) -> None:
 
 class MicroStationV8iBackend:
     name = NAME
-    capabilities = ALL_KINDS
+    # No "arc": the macro has no arc row and the protocol has no arc read-back,
+    # so the pipeline must refuse an arc plan for this backend rather than let
+    # the curve disappear on the way to the DGN.
+    capabilities = frozenset({"line", "circle", "polyline", "text"})
     requires = {"os": "windows", "app": "MicroStation V8i (SELECTseries)", "files": ["ustation.exe", "CadBridge.mvba", "blank 2D seed .dgn"]}
 
     def __init__(self, *, exe: str | Path = "", mvba: str | Path = "", seed: str | Path = "", timeout: int = 180,

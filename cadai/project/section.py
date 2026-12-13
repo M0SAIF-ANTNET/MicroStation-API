@@ -94,8 +94,14 @@ def translate_ops(operations: Sequence[Mapping[str, Any]], dx: float, dy: float)
                       x2=round(op["x2"] + dx, 6), y2=round(op["y2"] + dy, 6))
         elif kind == "rectangle":
             op.update(x=round(op["x"] + dx, 6), y=round(op["y"] + dy, 6))
-        elif kind == "circle":
+        elif kind in ("circle", "arc", "semicircle", "slot", "bolt_circle"):
+            # Centre-based shapes move by their centre and keep their angles.
             op.update(cx=round(op["cx"] + dx, 6), cy=round(op["cy"] + dy, 6))
+        elif kind in ("rectangle", "rounded_rectangle"):
+            op.update(x=round(op["x"] + dx, 6), y=round(op["y"] + dy, 6))
+        elif kind == "dimension":
+            op.update(x1=round(op["x1"] + dx, 6), y1=round(op["y1"] + dy, 6),
+                      x2=round(op["x2"] + dx, 6), y2=round(op["y2"] + dy, 6))
         elif kind == "polyline":
             op["points"] = [[round(point[0] + dx, 6), round(point[1] + dy, 6)] for point in op["points"]]
         elif kind in ("text", "symbol"):

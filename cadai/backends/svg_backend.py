@@ -5,10 +5,11 @@ the drawing in the web UI and in a browser before opening MicroStation.
 """
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from ..geometry import bbox
+from ..geometry import arc_sweep, bbox
 from .base import ALL_KINDS, Artifact, BackendError, RenderContext
 
 NAME = "svg"
@@ -23,6 +24,11 @@ def _colour(layer: str) -> str:
     return PALETTE.get(str(layer).upper(), "#1f2933")
 
 
+def _polar(cx: float, cy: float, radius: float, degrees: float) -> tuple[float, float]:
+    angle = math.radians(degrees)
+    return cx + radius * math.cos(angle), cy + radius * math.sin(angle)
+
+
 def render_svg(primitives: list[dict], *, title: str = "drawing", units: str = "unitless") -> str:
     box = bbox(primitives)
     if box is None:
@@ -35,8 +41,11 @@ def render_svg(primitives: list[dict], *, title: str = "drawing", units: str = "
     height = (max_y - min_y) + 2 * pad
     parts = [
         '<?xml version="1.0" encoding="UTF-8"?>',
+        # direction="ltr" is not cosmetic. This preview is inlined into a
+        # right-to-left page, and an inherited rtl direction anchors SVG text at its
+        # right edge: every label shifts left and is cut at the sheet edge.
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{min_x - pad:.6f} {-max_y - pad:.6f} {width:.6f} {height:.6f}" '
-        f'width="900" height="{max(120, int(900 * height / max(width, 1e-6)))}" role="img">',
+        f'width="900" height="{max(120, int(900 * height / max(width, 1e-6)))}" direction="ltr" role="img">',
         f"<title>{escape(title)}</title>",
         '<rect x="{:.6f}" y="{:.6f}" width="{:.6f}" height="{:.6f}" fill="#ffffff"/>'.format(
             min_x - pad, -max_y - pad, width, height),
@@ -54,6 +63,22 @@ def render_svg(primitives: list[dict], *, title: str = "drawing", units: str = "
                 f'<circle cx="{prim["cx"]:.6f}" cy="{-prim["cy"]:.6f}" r="{prim["radius"]:.6f}" fill="none" '
                 f'stroke="{colour}" stroke-width="{stroke:.6f}"/>'
             )
+        elif kind == "arc":
+            # SVG's y axis points down, so a counter-clockwise arc in drawing
+            # space is sweep-flag 0 and a clockwise one is 1; a sweep past 180
+            # degrees sets the large-arc flag. The arc is one path, not a chain
+            # of short lines, so the preview shows exactly the curve a DXF
+            # viewer shows.
+            sweep = arc_sweep(prim)
+            x0, y0 = _polar(prim["cx"], prim["cy"], prim["radius"], prim["start_deg"])
+            x1, y1 = _polar(prim["cx"], prim["cy"], prim["radius"], prim["end_deg"])
+            flag = 1 if prim.get("direction", "ccw") == "cw" else 0
+            large = 1 if sweep > 180.0 else 0
+            parts.append(
+                f'<path d="M {x0:.6f} {-y0:.6f} A {prim["radius"]:.6f} {prim["radius"]:.6f} '
+                f'0 {large} {flag} {x1:.6f} {-y1:.6f}" fill="none" stroke="{colour}" '
+                f'stroke-width="{stroke:.6f}" stroke-linecap="round"/>'
+            )
         elif kind == "polyline":
             points = " ".join(f"{x:.6f},{-y:.6f}" for x, y in prim["points"])
             tag = "polygon" if prim.get("closed") else "polyline"
@@ -63,7 +88,8 @@ def render_svg(primitives: list[dict], *, title: str = "drawing", units: str = "
             transform = f' transform="rotate({-rotation:.6f} {prim["x"]:.6f} {-prim["y"]:.6f})"' if rotation else ""
             parts.append(
                 f'<text x="{prim["x"]:.6f}" y="{-prim["y"]:.6f}" font-size="{prim["height"]:.6f}" '
-                f'font-family="monospace" fill="{colour}"{transform}>{escape(str(prim["value"]))}</text>'
+                f'font-family="monospace" text-anchor="start" fill="{colour}"{transform}>'
+                f'{escape(str(prim["value"]))}</text>'
             )
     parts.append("</svg>")
     parts.append(f"<!-- units: {escape(units)}; primitives: {len(primitives)} -->")

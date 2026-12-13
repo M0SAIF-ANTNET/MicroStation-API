@@ -9,7 +9,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-ALL_KINDS = frozenset({"line", "circle", "polyline", "text"})
+# Arcs are a first-class primitive since 0.4.0. A backend that cannot
+# draw one must say so by leaving "arc" out of its capabilities: the
+# pipeline then refuses the job instead of dropping the curve.
+ALL_KINDS = frozenset({"line", "circle", "arc", "polyline", "text"})
 
 
 class BackendError(RuntimeError):

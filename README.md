@@ -29,15 +29,48 @@ python demo/evaluate.py                           # 10 example prompts, pass/fai
 
 Arabic works too: `python -m cadai.cli plan --prompt "مستطيل 100x60 في (0,0) ونص \"COVER\" عند (5,70)" --units mm`
 
+## Curves and composites
+
+Arcs are real curves: one path in the preview, one `ARC` entity in the DXF, never a fan of short
+lines. The shapes engineers actually draw are operations of their own, not something assembled by
+hand:
+
+```bash
+python -m cadai.cli run --prompt "نص دائرة نصف قطر 20 في (0,0) مقفولة" --units mm --backend dxf
+python -m cadai.cli run --prompt "قوس نصف قطر 18 في (80,0) من 0 إلى 180" --units mm --backend dxf
+python demo/run_benchmark.py        # one multi-feature plate, Arabic and English, svg + dxf
+```
+
+| Operation | Draws |
+|---|---|
+| `arc` | a real arc: centre, radius, start and end angle, direction, and `closed` for its chord |
+| `semicircle` | a half circle; `closed` adds the diameter, so open and closed are different drawings |
+| `slot` | an obround: two straight sides and two half-circle ends |
+| `bolt_circle` | a pitch circle of evenly spaced holes |
+| `rounded_rectangle` | four sides and four quarter-circle corners |
+| `dimension` | an aligned linear dimension: extension lines, ticks, and the measured number |
+
+A half circle is never answered with a circle. The request is read for what it says («نص دائرة» is
+half a circle, «ربع دائرة» a quarter), an assumption is written into the job notes when the request
+leaves something open, and a request with no size is refused with the sentence that would work
+instead of drawn at a guessed radius. `microstation_v8i` does not draw arcs in this build and says so
+rather than dropping the curve: use `svg` or `dxf` for anything with an arc.
+
 ## Complex projects from a folder
 
 Point the tool at one approved folder, get a brief with provenance, then one composed drawing:
 
 ```bash
+python -m cadai.cli approve-root --path ~/projects/pump-room --label site   # approve it once
 python -m cadai.cli intake --root site=~/projects/pump-room --out intake/pump-room
 python -m cadai.cli project --intake intake/pump-room --backend dxf --learning ezdxf,svg2
 python demo/run_project.py                        # a synthetic project, end to end, offline
 ```
+
+The same steps are on the web page under **فولدر مشروع**: approve the folder once with
+`approve-root` (it writes `config/cadai.config.json` and keeps a `.bak`), restart `cadai serve`, then
+read the folder, run it and look at each panel. Nothing is read from a folder that is not approved,
+and the page cannot reach the online provider.
 
 * **Intake** reads only the approved roots: symlinks are skipped, hidden and vendor folders are
   skipped, every file has a size budget, and every fact is tagged with file and line. PDF/DOCX/DWG
@@ -110,7 +143,7 @@ bounding box match the plan. Full steps: [README-AR.md](README-AR.md).
 | `backend/engineering-knowledge/` | Company drafting rules as JSON |
 | `backend/retrieval/` | Historical project index + synthetic fixtures |
 | `drawing-engine/` | Symbol library and the drawing-engine notes |
-| `apps/web-platform/` | Dependency-free engineer web page served by the local API |
+| `apps/web-platform/` | Dependency-free engineer web page served by the local API: one request, local model check, approved folder to project, learning sources |
 | `windows-worker/` | Folder-queue worker for the Windows workstation that runs V8i |
 | `demo/` | Evaluation prompts, a synthetic project, licence-checked public data notes |
 | `docs/` | Architecture, API, intake, projects, learning, online contract, rules, logging, offline deployment, testing |
@@ -139,17 +172,27 @@ approximation. The full table is in [docs/project-orchestration.md](docs/project
 
 ## Local model note
 
-The model-facing JSON Schema uses anchored patterns (`^…$`). Ollama rejects an unanchored `pattern`
-with an HTTP 400 before the model runs, so the schema carries anchored equivalents of the same rules;
-Python-side validation is unchanged. Diagnose a 400 with:
+Two server rules apply to the model-facing schema, and both cost the whole request when broken: a
+`pattern` must be anchored (`^…$`), and it must survive the server's regex-to-grammar step. A
+backslash-escaped hyphen inside a character class (`\-`) fails that step with HTTP 400 "grammar
+parser initialization failure" before the model runs, so the wire patterns put the hyphen last
+(`^[A-Za-z0-9_. -]{1,32}$`). Python-side validation is unchanged.
+
+If a server refuses the schema anyway, the request is retried once with a plain profile (no
+`pattern`, `const`, `exclusiveMinimum` or `$schema`), and the profile that worked is recorded in the
+job notes. A refused request now reports the server's own words instead of "check that Ollama is
+running". Diagnose a 400 with:
 
 ```bash
 python -m cadai.cli probe --model qwen2.5-coder:7b
+python3 demo/probe_ollama_schema.py --model qwen2.5-coder:7b    # compares the two pattern forms
 ```
+
+See [docs/model-400-troubleshooting.md](docs/model-400-troubleshooting.md).
 
 ## Test status (read this before trusting a drawing)
 
-Verified offline on Linux with synthetic fixtures: **136** unit/integration/security tests, the
+Verified offline on Linux with synthetic fixtures: **164** unit/integration/security tests, the
 10-case demo evaluation, the synthetic project demo, SVG and DXF output, the job and project
 lifecycle, the API, the receipts protocol through a fake station, the network guard, and the online
 gate with an injected transport.

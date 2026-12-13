@@ -1,0 +1,47 @@
+How to apply this branch
+========================
+
+Base commit : 4743b7f8490f0155a2efb59e08ec78286481f36d (origin/main)
+Head commit : 80a8771c894b8edec3817e1485da3533cd0c702d
+Branch      : feat/cadai-project-orchestration
+
+This ZIP is the committed tree (no jobs/, logs/, data/, .bak, caches or local config).
+
+Safest route, without touching your working copy
+------------------------------------------------
+1. Verify the bundle:
+   git bundle verify cadai-project-orchestration-80a8771.bundle
+
+2. Fetch it into your clone (no remote write):
+   cd ~/mazeed-ai-drawing
+   git fetch /path/to/cadai-project-orchestration-80a8771.bundle feat/cadai-project-orchestration:cadai-project-orchestration
+
+3. Look at it in a separate worktree, leaving your edited files alone:
+   git worktree add ../mazeed-cadai-project cadai-project-orchestration
+   cd ../mazeed-cadai-project
+   python3 -m unittest discover -s tests -t .
+   python3 demo/run_project.py
+
+Route that replaces your working tree (only if you have no local edits to keep)
+-------------------------------------------------------------------------------
+   cd ~/mazeed-ai-drawing
+   git stash push -u -m "local edits before cadai project branch"   # if you have edits
+   git fetch /path/to/cadai-project-orchestration-80a8771.bundle feat/cadai-project-orchestration:cadai-project-orchestration
+   git switch cadai-project-orchestration
+   git stash list        # your edits are still there if you need them
+   # your two-line schema workaround is no longer needed: the anchored schema is in this branch.
+   # revert it with: git checkout -- cadai/specification.py
+
+Publishing (your decision, your credentials)
+--------------------------------------------
+   git push -u origin cadai-project-orchestration
+   # or open a pull request against main
+
+Nothing in this package was pushed anywhere.
+
+Update 0.3.1 (local model HTTP 400, and project controls in the web page)
+-------------------------------------------------------------------------
+This tree is 0.3.1. The wire patterns no longer escape the hyphen inside a
+character class, which is what the model server's grammar step refused. Read
+PATCH-NOTES-AR.md first: it has the cause, the safe install route, the three
+checks, what is still command-line only, and how to roll back.

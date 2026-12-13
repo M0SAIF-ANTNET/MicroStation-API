@@ -10,6 +10,17 @@ Intake reads. It does not draw, does not send, and does not run anything it find
 
 A root is a folder the engineer has approved for reading. Nothing outside the roots is reachable.
 
+Approve a folder once, either with one command
+
+```bash
+python -m cadai.cli approve-root --path ~/projects/pump-room --label site --content company
+```
+
+which writes the `intake.roots` entry into `config/cadai.config.json` and keeps a `.bak` of the
+previous file, or by editing that key by hand. The command checks that the path exists, is absolute
+and is not a filesystem root. Restart `cadai serve` after changing the config, because the roots are
+resolved once at start.
+
 ```json
 "intake": {
   "roots": [

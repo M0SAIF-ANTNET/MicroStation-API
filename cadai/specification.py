@@ -6,7 +6,14 @@ so adding a new CAD program never touches the planner side.
 
 The wire format is JSON and stays compatible with the first starter's
 ``plan.schema.json``: ``{"operations": [...]}`` with ``line`` and
-``rectangle`` operations. Circles, polylines, text and symbols are additive.
+``rectangle`` operations. Circles, polylines, text, symbols, arcs and the
+parameterised composites (semicircle, slot, bolt circle, rounded rectangle,
+linear dimension) are additive.
+
+Angles are degrees, measured counter-clockwise from the +X axis, with +Y up
+(the drafting convention). An arc runs from ``start_deg`` to ``end_deg`` in
+``direction`` and never travels a whole turn: a 360 degree arc is a circle, and
+:class:`SpecError` says so instead of drawing a round shape quietly.
 """
 from __future__ import annotations
 
@@ -29,14 +36,34 @@ UNITS = tuple(UNITS_TO_MM)
 LAYER_RE = re.compile(r"[A-Za-z0-9_.\- ]{1,32}\Z")
 SYMBOL_RE = re.compile(r"[A-Za-z0-9_\-]{1,64}\Z")
 
-# Patterns as they are handed to a model in the JSON Schema. Ollama's schema
-# validator rejects a pattern that is not anchored with ^...$, and it rejects
-# the whole request (HTTP 400) before the model ever runs. The wire patterns are
-# therefore explicit anchored equivalents of the two rules above. Validation in
-# this module is unchanged: a model reply is still checked against LAYER_RE and
-# SYMBOL_RE, so an out-of-rule name is refused exactly as before.
-SCHEMA_LAYER_PATTERN = r"^[A-Za-z0-9_.\- ]{1,32}$"
-SCHEMA_SYMBOL_PATTERN = r"^[A-Za-z0-9_\-]{1,64}$"
+# Patterns as they are handed to a model in the JSON Schema. Two separate
+# server rules apply, and both cost a whole request when broken:
+#
+# 1. the pattern must be anchored with ^...$;
+# 2. it must survive the server's regex-to-grammar step. A backslash-escaped
+#    hyphen inside a character class (``\-``) fails that step, and the server
+#    answers HTTP 400 "grammar parser initialization failure" before the model
+#    runs. Writing the hyphen last in the class needs no escape and converts
+#    cleanly. Verified against Ollama: ``\-`` refused, hyphen last accepted,
+#    same drawings.
+#
+# These are the wire patterns only. Validation in this module is unchanged: a
+# model reply is still checked against LAYER_RE and SYMBOL_RE, so an out-of-rule
+# name is refused exactly as before.
+SCHEMA_LAYER_PATTERN = r"^[A-Za-z0-9_. -]{1,32}$"
+SCHEMA_SYMBOL_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
+
+# Two profiles of the same schema. ``full`` is the tightest description; a
+# server whose schema-to-grammar step refuses a keyword it does not implement
+# gets ``plain`` instead, which keeps the drawing shape and drops the keywords
+# that can be refused. Neither profile changes validation in this module.
+SCHEMA_PROFILES = ("full", "plain")
+
+# Arc direction, measured the drafting way: counter-clockwise is positive.
+DIRECTIONS = ("ccw", "cw")
+MIN_SWEEP_DEG = 1e-6
+MAX_ANGLE = 1e7
+MAX_BOLT_COUNT = 64
 
 REQUIRED_FIELDS = {
     "line": ("op", "x1", "y1", "x2", "y2"),
@@ -45,6 +72,16 @@ REQUIRED_FIELDS = {
     "polyline": ("op", "points"),
     "text": ("op", "x", "y", "value"),
     "symbol": ("op", "name", "x", "y"),
+    # An arc must say whether it is open or closed: "closed" draws the chord
+    # from the arc's start point to its end point, which is the diameter of a
+    # semicircle. Leaving that to a default is how a half circle silently
+    # becomes a full one, so the field is required.
+    "arc": ("op", "cx", "cy", "radius", "start_deg", "end_deg", "closed"),
+    "semicircle": ("op", "cx", "cy", "radius", "closed"),
+    "slot": ("op", "cx", "cy", "length", "width"),
+    "bolt_circle": ("op", "cx", "cy", "radius", "count", "hole_radius"),
+    "rounded_rectangle": ("op", "x", "y", "width", "height", "radius"),
+    "dimension": ("op", "x1", "y1", "x2", "y2"),
 }
 OPTIONAL_FIELDS = {
     "line": ("layer",),
@@ -53,7 +90,14 @@ OPTIONAL_FIELDS = {
     "polyline": ("layer", "closed"),
     "text": ("layer", "height", "rotation"),
     "symbol": ("layer", "scale", "rotation"),
+    "arc": ("layer", "direction"),
+    "semicircle": ("layer", "direction", "start_deg"),
+    "slot": ("layer", "angle"),
+    "bolt_circle": ("layer", "start_deg"),
+    "rounded_rectangle": ("layer",),
+    "dimension": ("layer", "offset", "value", "height"),
 }
+OPERATION_KINDS = tuple(REQUIRED_FIELDS)
 TOP_LEVEL_FIELDS = ("spec_version", "version", "operations", "units", "sheet", "meta")
 SHEET_FIELDS = ("width", "height", "margin")
 
@@ -77,6 +121,48 @@ def _layer(value: Any, name: str = "layer") -> str:
     if not isinstance(value, str) or not LAYER_RE.match(value):
         raise SpecError(f"{name} must be 1-32 characters of letters, digits, space, dot, dash or underscore.")
     return value
+
+
+def _boolean(value: Any, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise SpecError(f"{name} must be true or false.")
+    return value
+
+
+def normalize_angle(value: Any, name: str) -> float:
+    """Reduce an angle to [0, 360) degrees; -90 becomes 270."""
+    number = _number(value, name, maximum=MAX_ANGLE)
+    reduced = math.fmod(number, 360.0)
+    if reduced < 0:
+        reduced += 360.0
+    return round(reduced, 6)
+
+
+def _direction(value: Any, name: str = "direction") -> str:
+    if value not in DIRECTIONS:
+        raise SpecError(f"{name} must be one of: {', '.join(DIRECTIONS)}.")
+    return str(value)
+
+
+def arc_sweep(start_deg: float, end_deg: float, direction: str = "ccw") -> float:
+    """Degrees travelled from start to end in that direction, always in (0, 360).
+
+    A start equal to the end, or a whole turn apart, is refused: that shape is a
+    circle, and drawing it as an arc would answer a different question than the
+    one asked.
+    """
+    if direction not in DIRECTIONS:
+        raise SpecError(f"direction must be one of: {', '.join(DIRECTIONS)}.")
+    delta = (start_deg - end_deg) if direction == "cw" else (end_deg - start_deg)
+    sweep = math.fmod(delta, 360.0)
+    if sweep < 0:
+        sweep += 360.0
+    if sweep < MIN_SWEEP_DEG or 360.0 - sweep < MIN_SWEEP_DEG:
+        raise SpecError(
+            f"an arc from {start_deg:g} deg to {end_deg:g} deg is a full circle; use the circle operation for a "
+            "complete round, or give two different angles for an arc."
+        )
+    return round(sweep, 6)
 
 
 def _check_fields(op: Mapping[str, Any], kind: str) -> None:
@@ -161,6 +247,85 @@ def normalize_operation(raw: Any) -> dict:
             raise SpecError("symbol scale must be positive.")
         rotation = _number(raw.get("rotation", 0), "rotation", maximum=360)
         op.update(name=name, x=_number(raw["x"], "x"), y=_number(raw["y"], "y"), scale=scale, rotation=rotation)
+    elif kind == "arc":
+        cx, cy = _number(raw["cx"], "cx"), _number(raw["cy"], "cy")
+        radius = _number(raw["radius"], "radius")
+        if radius <= 0:
+            raise SpecError("arc radius must be positive.")
+        start = normalize_angle(raw["start_deg"], "start_deg")
+        end = normalize_angle(raw["end_deg"], "end_deg")
+        direction = _direction(raw.get("direction", "ccw"))
+        closed = _boolean(raw["closed"], "closed")
+        arc_sweep(start, end, direction)  # refuses a whole turn here, not at the backend
+        op.update(cx=cx, cy=cy, radius=radius, start_deg=start, end_deg=end, direction=direction, closed=closed)
+    elif kind == "semicircle":
+        cx, cy = _number(raw["cx"], "cx"), _number(raw["cy"], "cy")
+        radius = _number(raw["radius"], "radius")
+        if radius <= 0:
+            raise SpecError("semicircle radius must be positive.")
+        op.update(cx=cx, cy=cy, radius=radius, start_deg=normalize_angle(raw.get("start_deg", 0), "start_deg"),
+                  direction=_direction(raw.get("direction", "ccw")), closed=_boolean(raw["closed"], "closed"))
+    elif kind == "slot":
+        cx, cy = _number(raw["cx"], "cx"), _number(raw["cy"], "cy")
+        length = _number(raw["length"], "length")
+        width = _number(raw["width"], "width")
+        if width <= 0:
+            raise SpecError("slot width must be positive.")
+        if length <= width:
+            raise SpecError("slot length must be greater than its width; use circle for a round hole.")
+        op.update(cx=cx, cy=cy, length=length, width=width,
+                  angle=normalize_angle(raw.get("angle", 0), "angle"))
+    elif kind == "bolt_circle":
+        cx, cy = _number(raw["cx"], "cx"), _number(raw["cy"], "cy")
+        radius = _number(raw["radius"], "radius")
+        hole = _number(raw["hole_radius"], "hole_radius")
+        count = raw["count"]
+        if isinstance(count, bool) or not isinstance(count, int):
+            raise SpecError("bolt_circle count must be a whole number.")
+        if not 2 <= count <= MAX_BOLT_COUNT:
+            raise SpecError(f"bolt_circle count must be between 2 and {MAX_BOLT_COUNT}.")
+        if radius <= 0:
+            raise SpecError("bolt_circle pitch radius must be positive.")
+        if hole <= 0:
+            raise SpecError("bolt_circle hole_radius must be positive.")
+        if hole >= radius:
+            raise SpecError("bolt_circle hole_radius must be smaller than the pitch radius.")
+        op.update(cx=cx, cy=cy, radius=radius, count=count, hole_radius=hole,
+                  start_deg=normalize_angle(raw.get("start_deg", 0), "start_deg"))
+    elif kind == "rounded_rectangle":
+        x, y = _number(raw["x"], "x"), _number(raw["y"], "y")
+        width, height = _number(raw["width"], "width"), _number(raw["height"], "height")
+        radius = _number(raw["radius"], "radius")
+        if width <= 0 or height <= 0:
+            raise SpecError("rounded_rectangle width and height must be positive.")
+        if radius <= 0:
+            raise SpecError("rounded_rectangle radius must be positive; use rectangle for square corners.")
+        if radius > min(width, height) / 2 + 1e-9:
+            raise SpecError("rounded_rectangle radius must not exceed half of its shortest side.")
+        op.update(x=x, y=y, width=width, height=height, radius=radius)
+    elif kind == "dimension":
+        x1, y1 = _number(raw["x1"], "x1"), _number(raw["y1"], "y1")
+        x2, y2 = _number(raw["x2"], "x2"), _number(raw["y2"], "y2")
+        if math.dist((x1, y1), (x2, y2)) < MIN_LENGTH:
+            raise SpecError("dimension has zero length: its two points are the same.")
+        op.update(x1=x1, y1=y1, x2=x2, y2=y2)
+        if "offset" in raw:
+            offset = _number(raw["offset"], "offset")
+            if offset <= 0:
+                raise SpecError("dimension offset must be positive.")
+            op["offset"] = offset
+        if "value" in raw:
+            value = raw["value"]
+            if not isinstance(value, str) or not 1 <= len(value) <= MAX_TEXT:
+                raise SpecError(f"dimension value must be 1-{MAX_TEXT} characters.")
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+                raise SpecError("dimension value must not contain control characters.")
+            op["value"] = value
+        if "height" in raw:
+            height = _number(raw["height"], "height")
+            if height <= 0:
+                raise SpecError("dimension height must be positive.")
+            op["height"] = height
     if "layer" in raw:
         op["layer"] = _layer(raw["layer"])
     return op
@@ -295,25 +460,51 @@ def _reject_constant(token: str):
     raise SpecError(f"invalid numeric constant: {token}.")
 
 
-def schema() -> dict:
-    """JSON Schema for the spec, handed to a model as its structured-output format."""
+def schema(profile: str = "full") -> dict:
+    """JSON Schema for the spec, handed to a model as its structured-output format.
+
+    ``profile="full"`` describes the rules most tightly: anchored ``pattern``,
+    ``const``, ``exclusiveMinimum`` and a ``$schema`` declaration.
+    ``profile="plain"`` keeps the same drawing shape and drops the keywords a
+    server's schema-to-grammar step can refuse: no ``pattern``, ``const``
+    written as a one-value ``enum``, ``exclusiveMinimum`` written as
+    ``minimum``, and no ``$schema`` or ``title``.
+
+    Validation does not move with the profile. A reply is checked against
+    :data:`LAYER_RE`, :data:`SYMBOL_RE` and the numeric rules in this module
+    whatever the model was shown, so the plain profile cannot let an
+    out-of-rule layer name or a zero width through. ``cadai probe`` reports
+    which profile a server accepts.
+    """
+    if profile not in SCHEMA_PROFILES:
+        raise ValueError(f"unknown schema profile {profile!r}; choose one of {', '.join(SCHEMA_PROFILES)}")
+    plain = profile == "plain"
     number = {"type": "number", "minimum": -MAX_COORD, "maximum": MAX_COORD}
     point = {"type": "array", "items": number, "minItems": 2, "maxItems": 2}
-    layer = {"type": "string", "pattern": SCHEMA_LAYER_PATTERN}
-    return {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "cadai drawing spec",
+    layer = {"type": "string"} if plain else {"type": "string", "pattern": SCHEMA_LAYER_PATTERN}
+    symbol = {"type": "string"} if plain else {"type": "string", "pattern": SCHEMA_SYMBOL_PATTERN}
+
+    def positive(maximum: float) -> dict:
+        if plain:
+            return {"type": "number", "minimum": 0, "maximum": maximum}
+        return {"type": "number", "exclusiveMinimum": 0, "maximum": maximum}
+
+    def kind(value: str) -> dict:
+        return {"enum": [value]} if plain else {"const": value}
+
+    document = {
         "type": "object",
         "additionalProperties": False,
         "required": ["operations"],
         "properties": {
-            "spec_version": {"type": "integer", "const": SPEC_VERSION},
+            "spec_version": {"type": "integer", "enum": [SPEC_VERSION]},
             "units": {"type": "string", "enum": list(UNITS)},
             "sheet": {
                 "type": "object",
                 "additionalProperties": False,
                 "required": ["width", "height"],
-                "properties": {"width": {"type": "number", "exclusiveMinimum": 0}, "height": {"type": "number", "exclusiveMinimum": 0}, "margin": {"type": "number", "minimum": 0}},
+                "properties": {"width": positive(MAX_COORD), "height": positive(MAX_COORD),
+                               "margin": {"type": "number", "minimum": 0}},
             },
             "meta": {"type": "object"},
             "operations": {
@@ -323,35 +514,76 @@ def schema() -> dict:
                 "items": {
                     "anyOf": [
                         {"type": "object", "additionalProperties": False, "required": ["op", "x1", "y1", "x2", "y2"],
-                         "properties": {"op": {"const": "line"}, "x1": number, "y1": number, "x2": number, "y2": number, "layer": layer}},
+                         "properties": {"op": kind("line"), "x1": number, "y1": number, "x2": number,
+                                        "y2": number, "layer": layer}},
                         {"type": "object", "additionalProperties": False, "required": ["op", "x", "y", "width", "height"],
-                         "properties": {"op": {"const": "rectangle"}, "x": number, "y": number,
-                                        "width": {"type": "number", "exclusiveMinimum": 0, "maximum": MAX_COORD},
-                                        "height": {"type": "number", "exclusiveMinimum": 0, "maximum": MAX_COORD}, "layer": layer}},
+                         "properties": {"op": kind("rectangle"), "x": number, "y": number,
+                                        "width": positive(MAX_COORD), "height": positive(MAX_COORD), "layer": layer}},
                         {"type": "object", "additionalProperties": False, "required": ["op", "cx", "cy", "radius"],
-                         "properties": {"op": {"const": "circle"}, "cx": number, "cy": number,
-                                        "radius": {"type": "number", "exclusiveMinimum": 0, "maximum": MAX_COORD}, "layer": layer}},
+                         "properties": {"op": kind("circle"), "cx": number, "cy": number,
+                                        "radius": positive(MAX_COORD), "layer": layer}},
                         {"type": "object", "additionalProperties": False, "required": ["op", "points"],
-                         "properties": {"op": {"const": "polyline"}, "points": {"type": "array", "minItems": 2, "maxItems": MAX_POINTS, "items": point},
+                         "properties": {"op": kind("polyline"),
+                                        "points": {"type": "array", "minItems": 2, "maxItems": MAX_POINTS, "items": point},
                                         "closed": {"type": "boolean"}, "layer": layer}},
                         {"type": "object", "additionalProperties": False, "required": ["op", "x", "y", "value"],
-                         "properties": {"op": {"const": "text"}, "x": number, "y": number,
+                         "properties": {"op": kind("text"), "x": number, "y": number,
                                         "value": {"type": "string", "minLength": 1, "maxLength": MAX_TEXT},
-                                        "height": {"type": "number", "exclusiveMinimum": 0, "maximum": MAX_COORD},
+                                        "height": positive(MAX_COORD),
                                         "rotation": {"type": "number", "minimum": -360, "maximum": 360}, "layer": layer}},
                         {"type": "object", "additionalProperties": False, "required": ["op", "name", "x", "y"],
-                         "properties": {"op": {"const": "symbol"}, "name": {"type": "string", "pattern": SCHEMA_SYMBOL_PATTERN},
-                                        "x": number, "y": number,
-                                        "scale": {"type": "number", "exclusiveMinimum": 0, "maximum": 1000},
+                         "properties": {"op": kind("symbol"), "name": symbol, "x": number, "y": number,
+                                        "scale": positive(1000),
                                         "rotation": {"type": "number", "minimum": -360, "maximum": 360}, "layer": layer}},
+                        # Arcs and the composites. The wire schema describes the
+                        # same rules validation enforces: "closed" is required on
+                        # an arc so a half circle cannot arrive without saying
+                        # whether it is open or closed with its diameter.
+                        {"type": "object", "additionalProperties": False,
+                         "required": ["op", "cx", "cy", "radius", "start_deg", "end_deg", "closed"],
+                         "properties": {"op": kind("arc"), "cx": number, "cy": number, "radius": positive(MAX_COORD),
+                                        "start_deg": {"type": "number"}, "end_deg": {"type": "number"},
+                                        "direction": {"enum": list(DIRECTIONS)},
+                                        "closed": {"type": "boolean"}, "layer": layer}},
+                        {"type": "object", "additionalProperties": False,
+                         "required": ["op", "cx", "cy", "radius", "closed"],
+                         "properties": {"op": kind("semicircle"), "cx": number, "cy": number,
+                                        "radius": positive(MAX_COORD), "start_deg": {"type": "number"},
+                                        "direction": {"enum": list(DIRECTIONS)},
+                                        "closed": {"type": "boolean"}, "layer": layer}},
+                        {"type": "object", "additionalProperties": False,
+                         "required": ["op", "cx", "cy", "length", "width"],
+                         "properties": {"op": kind("slot"), "cx": number, "cy": number,
+                                        "length": positive(MAX_COORD), "width": positive(MAX_COORD),
+                                        "angle": {"type": "number"}, "layer": layer}},
+                        {"type": "object", "additionalProperties": False,
+                         "required": ["op", "cx", "cy", "radius", "count", "hole_radius"],
+                         "properties": {"op": kind("bolt_circle"), "cx": number, "cy": number,
+                                        "radius": positive(MAX_COORD),
+                                        "count": {"type": "integer", "minimum": 2, "maximum": MAX_BOLT_COUNT},
+                                        "hole_radius": positive(MAX_COORD), "start_deg": {"type": "number"},
+                                        "layer": layer}},
+                        {"type": "object", "additionalProperties": False,
+                         "required": ["op", "x", "y", "width", "height", "radius"],
+                         "properties": {"op": kind("rounded_rectangle"), "x": number, "y": number,
+                                        "width": positive(MAX_COORD), "height": positive(MAX_COORD),
+                                        "radius": positive(MAX_COORD), "layer": layer}},
+                        {"type": "object", "additionalProperties": False,
+                         "required": ["op", "x1", "y1", "x2", "y2"],
+                         "properties": {"op": kind("dimension"), "x1": number, "y1": number,
+                                        "x2": number, "y2": number, "offset": positive(MAX_COORD),
+                                        "value": {"type": "string", "minLength": 1, "maxLength": MAX_TEXT},
+                                        "height": positive(MAX_COORD), "layer": layer}},
                     ]
                 },
             },
         },
     }
+    if plain:
+        return document
+    return {"$schema": "https://json-schema.org/draft/2020-12/schema", "title": "cadai drawing spec", **document}
 
-
-def schema_patterns(node: Any | None = None) -> list[str]:
+def schema_patterns(node: Any | None = None, *, profile: str = "full") -> list[str]:
     """Every ``pattern`` string in the model-facing schema, in document order.
 
     ``cadai probe`` uses this to prove the schema a server receives is
@@ -370,5 +602,5 @@ def schema_patterns(node: Any | None = None) -> list[str]:
             for child in value:
                 walk(child)
 
-    walk(schema() if node is None else node)
+    walk(schema(profile) if node is None else node)
     return found

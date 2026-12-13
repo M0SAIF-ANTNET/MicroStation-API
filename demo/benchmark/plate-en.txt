@@ -1,0 +1,9 @@
+rounded rectangle 160x100 at (0,0) radius 10
+semicircle r 25 at (80,100) closed
+arc r 18 at (80,0) from 0 to 180
+slot length 44 width 14 at (45,50) angle 0
+bolt circle at (120,50) radius 24 count 6 hole 8
+line (0,50) to (160,50)
+dimension (160,0) to (0,0) offset 12
+dimension (0,0) to (0,100) offset 12
+text "MOUNTING PLATE" at (8,92) height 6

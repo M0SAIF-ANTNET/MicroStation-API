@@ -65,3 +65,39 @@ class ComposeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PanelCaptionTests(unittest.TestCase):
+    """A caption must sit inside its own panel, clear of the frame line."""
+
+    def _composed(self):
+        from cadai.project.compose import compose
+        section = {"id": "sec-01", "title": "Mounting plate",
+                   "spec": {"units": "mm", "operations": [{"op": "line", "x1": 0, "y1": 0, "x2": 100, "y2": 60}]},
+                   "primitives": [{"kind": "line", "x1": 0, "y1": 0, "x2": 100, "y2": 60}]}
+        return compose([section], units="mm", text_height=3.5)
+
+    def test_the_caption_body_and_its_descenders_stay_inside_the_panel(self):
+        composed = self._composed()
+        panel = composed.panels[0]
+        captions = [op for op in composed.spec.operations
+                    if op["op"] == "text" and op["value"] == "Mounting plate"]
+        self.assertEqual(len(captions), 1, [op for op in composed.spec.operations if op["op"] == "text"])
+        caption = captions[0]
+        height = caption["height"]
+        # The baseline is one text height above the bottom edge, so the glyph body
+        # (0.7 * height above the baseline) and its descenders (0.25 * height
+        # below) both stay inside the frame.
+        self.assertGreater(caption["y"], panel.y + height * 0.75)
+        self.assertLess(caption["y"] + height * 0.7, panel.y + panel.height)
+        self.assertGreater(caption["x"], panel.x)
+        self.assertLess(caption["x"], panel.x + panel.width)
+
+    def test_the_caption_does_not_reach_the_drawing_area(self):
+        composed = self._composed()
+        panel = composed.panels[0]
+        caption = [op for op in composed.spec.operations if op["op"] == "text" and op["value"] == "Mounting plate"][0]
+        drawing = [op for op in composed.spec.operations if op["op"] == "line"]
+        lowest_drawing_y = min(min(op["y1"], op["y2"]) for op in drawing)
+        self.assertLess(caption["y"], lowest_drawing_y)
+        self.assertGreaterEqual(caption["y"], panel.y)
