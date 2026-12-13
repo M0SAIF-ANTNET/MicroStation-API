@@ -1,0 +1,31 @@
+# runtime output
+jobs/
+logs/*.log
+logs/*.jsonl
+logs/*.log.1
+*.dgn
+*.dxf
+!tests/fixtures/*.dgn
+
+# python
+__pycache__/
+*.pyc
+.venv/
+build/
+dist/
+*.egg-info/
+
+# editors / os
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# demo outputs and fetched public data
+demo/results/
+demo/public_examples/*.json
+demo/public_examples/*.attribution.txt
+
+# local configuration (paths, machine settings)
+config/cadai.config.json
+data/

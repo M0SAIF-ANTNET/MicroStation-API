@@ -1,0 +1,54 @@
+# cadai — من كلام المهندس لملف رسم على MicroStation V8i
+
+الفكرة: المهندس يكتب المطلوب بالعربي أو الإنجليزي، والبرنامج يحوّله لخطة رسم JSON متحقق منها، وبعدها
+ماكرو VBA بيرسم جوّه MicroStation V8i ويرجّع ملف `result.dgn`. كل حاجة بتشتغل على الجهاز نفسه: مفيش سحابة،
+مفيش تليمتري، ومفيش رجوع لموديل أونلاين لو الموديل المحلي مش شغّال.
+
+## ١. التجربة من غير CAD (دقايق)
+
+محتاج Python 3.10 أو أحدث بس، من غير أي `pip install`:
+
+```powershell
+python -m cadai.cli selftest
+python -m cadai.cli plan --prompt "مستطيل 100x60 في (0,0)" --units mm
+python -m cadai.cli run  --prompt "مستطيل 100x60 في (0,0)" --units mm --backend dxf
+python -m cadai.cli serve
+```
+
+`selftest` بيرسم مستطيل بـSVG وبـDXF في فولدر مؤقت ويتأكد إن الشبكة الخارجة مقفولة.
+`serve` بيفتح صفحة للمهندسين على `http://127.0.0.1:8765/` فيها خانة طلب ومعاينة الرسمة وتنزيل الملف.
+
+## ٢. التشغيل على V8i
+
+1. انسخ `config/cadai.config.example.json` لـ`config/cadai.config.json`، وظبّط:
+   `paths.seed` (ملف DGN فاضي 2D)، `backend.microstation_v8i.exe` (مسار `ustation.exe`)،
+   و`backend.microstation_v8i.mvba` (مسار `CadBridge.mvba`).
+2. جوّه V8i: **Utilities > Macro > Project Manager**، اعمل مشروع `CadBridge.mvba`، ومن
+   **File > Import File** استورد `microstation-v8i/vba-macros/CadBridgeMain.bas`، بعدها
+   **Debug > Compile** واحفظ. الاستيراد مرة واحدة بس.
+3. فعّل **Execute Startup Script**، وفعّل **Workspace > Preferences > Operation >
+   Automatically Save Design Changes**.
+4. اتأكد إن كل حاجة جاهزة: `python -m cadai.cli doctor`
+5. جرّب: `python -m cadai.cli run --prompt "مستطيل 100x60 في (0,0)" --units mm --backend microstation_v8i`
+
+## ٣. إيه اللي بيحصل في كل وظيفة
+
+- الوظيفة بتاخد فولدر خاص `jobs/<job-id>/` فيه الطلب والخطة و`plan.dat` والمعاينة واللوج.
+- الماكرو بيقرأ الخطة كلها الأول ويتحقق منها، وبعدين يرسم، وبعدين يحفظ ويكتب `status.txt`.
+- Python بيفتح الملف تاني قراءة فقط، والماكرو بيعدّ العناصر ويحسب الحدود ويكتب `verified.txt`.
+- `result.dgn` مبيطلعش غير لما العدّ والحدود يطابقوا الخطة. أي خطوة ناقصة = الوظيفة تفشل، مش تطلع ملف ناقص.
+- الملف الأصلي (الـseed) مش بيتعدّل: كل وظيفة بتشتغل على نسخة `work.dgn`.
+
+## ٤. المشاريع القديمة
+
+الوظائف الناجحة بتتسجّل تلقائيًا في فهرس محلي، والمخطّط بيشوف أقرب رسومات قديمة كأمثلة. ده **بحث**
+(retrieval) مش تدريب موديل: مفيش تدريب، ومفيش داتا بتطلع من الجهاز، واللوج بيقول استخدم أنهي مثال.
+تخزين الشركة بيتركّب كـadapter: ملف SQLite محلي، أو فولدر على شبكة داخلية (`dir://...`)، وأي رابط
+أونلاين بيترفض.
+
+## ٥. حالة الاختبار
+
+اتجرّب أوفلاين: ٦٣ اختبار Python، وتقييم ١٠ أمثلة، وإخراج SVG وDXF، ودورة حياة الوظيفة، والـAPI،
+وبروتوكول الإيصالات على محطة وهمية، وقفل الشبكة. **لم يُجرّب:** ترجمة ماكرو VBA، والرسم والحفظ
+وإعادة القراءة على V8i حقيقي، و`EXIT`، وإنشاء المستويات (Levels)، والنص العربي جوّه DGN، وموديل محلي حقيقي.
+اعتبر أول كام رسمة اختبار قبول على نسختكم، مش إنتاج.

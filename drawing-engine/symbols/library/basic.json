@@ -1,0 +1,20 @@
+{
+  "name": "basic",
+  "symbols": {
+    "column_300": {
+      "description": "300 x 300 mm column, synthetic sample",
+      "geometry": [
+        {"kind": "rectangle", "x": -150, "y": -150, "width": 300, "height": 300},
+        {"kind": "line", "x1": -150, "y1": -150, "x2": 150, "y2": 150},
+        {"kind": "line", "x1": 150, "y1": -150, "x2": -150, "y2": 150}
+      ]
+    },
+    "north_arrow": {
+      "description": "North arrow, 200 units tall",
+      "geometry": [
+        {"kind": "polyline", "points": [[0, 0], [0, 200], [60, 80], [0, 100], [-60, 80], [0, 200]]},
+        {"kind": "text", "x": -20, "y": 210, "value": "N", "height": 40}
+      ]
+    }
+  }
+}

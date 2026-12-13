@@ -1,0 +1,342 @@
+"""The drawing specification: the single intermediate representation (IR).
+
+A planner (an LLM, a rule-based parser, or a hand-written JSON file) produces a
+spec. Everything downstream - rules, geometry, backends - reads only this IR,
+so adding a new CAD program never touches the planner side.
+
+The wire format is JSON and stays compatible with the first starter's
+``plan.schema.json``: ``{"operations": [...]}`` with ``line`` and
+``rectangle`` operations. Circles, polylines, text and symbols are additive.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+from dataclasses import dataclass, field, replace
+from typing import Any, Iterable, Mapping
+
+SPEC_VERSION = 1
+MAX_COORD = 100_000.0
+MIN_LENGTH = 1e-6
+MAX_OPERATIONS = 500
+MAX_POINTS = 200
+MAX_TEXT = 200
+
+UNITS_TO_MM = {"mm": 1.0, "cm": 10.0, "m": 1000.0, "in": 25.4, "ft": 304.8, "unitless": 1.0}
+UNITS = tuple(UNITS_TO_MM)
+
+LAYER_RE = re.compile(r"[A-Za-z0-9_.\- ]{1,32}\Z")
+SYMBOL_RE = re.compile(r"[A-Za-z0-9_\-]{1,64}\Z")
+
+REQUIRED_FIELDS = {
+    "line": ("op", "x1", "y1", "x2", "y2"),
+    "rectangle": ("op", "x", "y", "width", "height"),
+    "circle": ("op", "cx", "cy", "radius"),
+    "polyline": ("op", "points"),
+    "text": ("op", "x", "y", "value"),
+    "symbol": ("op", "name", "x", "y"),
+}
+OPTIONAL_FIELDS = {
+    "line": ("layer",),
+    "rectangle": ("layer",),
+    "circle": ("layer",),
+    "polyline": ("layer", "closed"),
+    "text": ("layer", "height", "rotation"),
+    "symbol": ("layer", "scale", "rotation"),
+}
+TOP_LEVEL_FIELDS = ("spec_version", "version", "operations", "units", "sheet", "meta")
+SHEET_FIELDS = ("width", "height", "margin")
+
+
+class SpecError(ValueError):
+    """Raised when a drawing specification is invalid. The message is shown to engineers."""
+
+
+def _number(value: Any, name: str, *, maximum: float = MAX_COORD) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise SpecError(f"{name} must be a number, got {type(value).__name__}.")
+    number = float(value)
+    if not math.isfinite(number):
+        raise SpecError(f"{name} must be a finite number.")
+    if abs(number) > maximum:
+        raise SpecError(f"{name} must be within +/-{maximum:g}.")
+    return round(number, 6)
+
+
+def _layer(value: Any, name: str = "layer") -> str:
+    if not isinstance(value, str) or not LAYER_RE.match(value):
+        raise SpecError(f"{name} must be 1-32 characters of letters, digits, space, dot, dash or underscore.")
+    return value
+
+
+def _check_fields(op: Mapping[str, Any], kind: str) -> None:
+    allowed = set(REQUIRED_FIELDS[kind]) | set(OPTIONAL_FIELDS[kind])
+    missing = [name for name in REQUIRED_FIELDS[kind] if name not in op]
+    if missing:
+        raise SpecError(f"{kind} operation is missing: {', '.join(missing)}.")
+    extra = sorted(set(op) - allowed)
+    if extra:
+        raise SpecError(f"{kind} operation has unsupported fields: {', '.join(extra)}.")
+
+
+def _points(raw: Any) -> list[list[float]]:
+    if not isinstance(raw, list) or not 2 <= len(raw) <= MAX_POINTS:
+        raise SpecError(f"polyline points must be a list of 2-{MAX_POINTS} [x, y] pairs.")
+    points: list[list[float]] = []
+    for index, pair in enumerate(raw):
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            raise SpecError(f"polyline point {index} must be [x, y].")
+        points.append([_number(pair[0], f"points[{index}].x"), _number(pair[1], f"points[{index}].y")])
+    for index in range(1, len(points)):
+        if points[index] == points[index - 1]:
+            raise SpecError(f"polyline point {index} repeats the previous point.")
+    return points
+
+
+def normalize_operation(raw: Any) -> dict:
+    """Validate one operation and return a normalised copy (numbers rounded to 6 dp)."""
+    if not isinstance(raw, Mapping):
+        raise SpecError("each operation must be a JSON object.")
+    kind = raw.get("op")
+    if kind not in REQUIRED_FIELDS:
+        raise SpecError(f"unsupported operation {kind!r}; supported: {', '.join(REQUIRED_FIELDS)}.")
+    _check_fields(raw, kind)
+    op: dict[str, Any] = {"op": kind}
+    if kind == "line":
+        x1, y1 = _number(raw["x1"], "x1"), _number(raw["y1"], "y1")
+        x2, y2 = _number(raw["x2"], "x2"), _number(raw["y2"], "y2")
+        if (x1, y1) == (x2, y2) or math.dist((x1, y1), (x2, y2)) < MIN_LENGTH:
+            raise SpecError("line has zero length.")
+        op.update(x1=x1, y1=y1, x2=x2, y2=y2)
+    elif kind == "rectangle":
+        x, y = _number(raw["x"], "x"), _number(raw["y"], "y")
+        width, height = _number(raw["width"], "width"), _number(raw["height"], "height")
+        if width <= 0 or height <= 0:
+            raise SpecError("rectangle width and height must be positive.")
+        op.update(x=x, y=y, width=width, height=height)
+    elif kind == "circle":
+        cx, cy = _number(raw["cx"], "cx"), _number(raw["cy"], "cy")
+        radius = _number(raw["radius"], "radius")
+        if radius <= 0:
+            raise SpecError("circle radius must be positive.")
+        op.update(cx=cx, cy=cy, radius=radius)
+    elif kind == "polyline":
+        op["points"] = _points(raw["points"])
+        closed = raw.get("closed", False)
+        if not isinstance(closed, bool):
+            raise SpecError("polyline closed must be true or false.")
+        op["closed"] = closed
+    elif kind == "text":
+        value = raw["value"]
+        if not isinstance(value, str) or not 1 <= len(value) <= MAX_TEXT:
+            raise SpecError(f"text value must be 1-{MAX_TEXT} characters.")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise SpecError("text value must not contain control characters.")
+        op.update(x=_number(raw["x"], "x"), y=_number(raw["y"], "y"), value=value)
+        if "height" in raw:
+            height = _number(raw["height"], "height")
+            if height <= 0:
+                raise SpecError("text height must be positive.")
+            op["height"] = height
+        rotation = _number(raw.get("rotation", 0), "rotation", maximum=360)
+        if abs(rotation) > 360:
+            raise SpecError("text rotation must be within +/-360 degrees.")
+        op["rotation"] = rotation
+    elif kind == "symbol":
+        name = raw["name"]
+        if not isinstance(name, str) or not SYMBOL_RE.match(name):
+            raise SpecError("symbol name must be 1-64 characters of letters, digits, dash or underscore.")
+        scale = _number(raw.get("scale", 1), "scale", maximum=1000)
+        if scale <= 0:
+            raise SpecError("symbol scale must be positive.")
+        rotation = _number(raw.get("rotation", 0), "rotation", maximum=360)
+        op.update(name=name, x=_number(raw["x"], "x"), y=_number(raw["y"], "y"), scale=scale, rotation=rotation)
+    if "layer" in raw:
+        op["layer"] = _layer(raw["layer"])
+    return op
+
+
+@dataclass(frozen=True)
+class Sheet:
+    width: float
+    height: float
+    margin: float = 0.0
+
+    @staticmethod
+    def from_dict(raw: Any) -> "Sheet":
+        if not isinstance(raw, Mapping):
+            raise SpecError("sheet must be an object with width, height and optional margin.")
+        extra = sorted(set(raw) - set(SHEET_FIELDS))
+        if extra:
+            raise SpecError(f"sheet has unsupported fields: {', '.join(extra)}.")
+        if "width" not in raw or "height" not in raw:
+            raise SpecError("sheet needs width and height.")
+        width = _number(raw["width"], "sheet.width")
+        height = _number(raw["height"], "sheet.height")
+        margin = _number(raw.get("margin", 0), "sheet.margin")
+        if width <= 0 or height <= 0:
+            raise SpecError("sheet width and height must be positive.")
+        if margin < 0 or margin * 2 >= min(width, height):
+            raise SpecError("sheet margin must be >= 0 and smaller than half the sheet.")
+        return Sheet(width=width, height=height, margin=margin)
+
+    def to_dict(self) -> dict:
+        return {"width": self.width, "height": self.height, "margin": self.margin}
+
+
+@dataclass(frozen=True)
+class Spec:
+    """A validated, immutable drawing specification."""
+
+    operations: tuple[dict, ...]
+    units: str = "unitless"
+    sheet: Sheet | None = None
+    meta: Mapping[str, Any] = field(default_factory=dict)
+    spec_version: int = SPEC_VERSION
+
+    # -- construction --------------------------------------------------
+    @staticmethod
+    def from_dict(raw: Any, *, max_operations: int = MAX_OPERATIONS) -> "Spec":
+        if not isinstance(raw, Mapping):
+            raise SpecError("the drawing spec must be a JSON object.")
+        extra = sorted(set(raw) - set(TOP_LEVEL_FIELDS))
+        if extra:
+            raise SpecError(f"unsupported top-level fields: {', '.join(extra)}.")
+        operations = raw.get("operations")
+        if not isinstance(operations, list):
+            raise SpecError("the spec needs an 'operations' list.")
+        if not 1 <= len(operations) <= max_operations:
+            raise SpecError(
+                f"expected 1-{max_operations} operations, got {len(operations)}. "
+                "An empty plan means the request was not understood or needs information."
+            )
+        units = raw.get("units", "unitless")
+        if units not in UNITS_TO_MM:
+            raise SpecError(f"units must be one of: {', '.join(UNITS)}.")
+        sheet = Sheet.from_dict(raw["sheet"]) if raw.get("sheet") is not None else None
+        meta = raw.get("meta") or {}
+        if not isinstance(meta, Mapping):
+            raise SpecError("meta must be an object.")
+        return Spec(
+            operations=tuple(normalize_operation(op) for op in operations),
+            units=units,
+            sheet=sheet,
+            meta=dict(meta),
+        )
+
+    @staticmethod
+    def from_json(text: str | bytes, *, max_bytes: int = 256 * 1024) -> "Spec":
+        if isinstance(text, bytes):
+            if len(text) > max_bytes:
+                raise SpecError("the spec JSON is too large.")
+            text = text.decode("utf-8")
+        elif len(text.encode("utf-8")) > max_bytes:
+            raise SpecError("the spec JSON is too large.")
+        try:
+            raw = json.loads(text, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
+        except json.JSONDecodeError as exc:
+            raise SpecError(f"invalid JSON: {exc.msg} at line {exc.lineno} column {exc.colno}.") from exc
+        return Spec.from_dict(raw)
+
+    # -- helpers -------------------------------------------------------
+    def to_dict(self) -> dict:
+        data: dict[str, Any] = {"spec_version": self.spec_version, "units": self.units, "operations": [dict(op) for op in self.operations]}
+        if self.sheet is not None:
+            data["sheet"] = self.sheet.to_dict()
+        if self.meta:
+            data["meta"] = dict(self.meta)
+        return data
+
+    def to_json(self, *, indent: int = 2) -> str:
+        return json.dumps(self.to_dict(), ensure_ascii=False, indent=indent) + "\n"
+
+    def with_operations(self, operations: Iterable[Mapping[str, Any]]) -> "Spec":
+        return replace(self, operations=tuple(normalize_operation(op) for op in operations))
+
+    def with_units(self, units: str) -> "Spec":
+        if units not in UNITS_TO_MM:
+            raise SpecError(f"units must be one of: {', '.join(UNITS)}.")
+        return replace(self, units=units)
+
+    @property
+    def op_count(self) -> int:
+        return len(self.operations)
+
+    def kinds(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for op in self.operations:
+            counts[op["op"]] = counts.get(op["op"], 0) + 1
+        return counts
+
+    def unit_scale_to_mm(self) -> float:
+        return UNITS_TO_MM[self.units]
+
+
+def _unique_pairs(pairs):
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise SpecError(f"duplicate JSON field: {key}.")
+        result[key] = value
+    return result
+
+
+def _reject_constant(token: str):
+    raise SpecError(f"invalid numeric constant: {token}.")
+
+
+def schema() -> dict:
+    """JSON Schema for the spec, handed to a model as its structured-output format."""
+    number = {"type": "number", "minimum": -MAX_COORD, "maximum": MAX_COORD}
+    point = {"type": "array", "items": number, "minItems": 2, "maxItems": 2}
+    layer = {"type": "string", "pattern": LAYER_RE.pattern}
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "cadai drawing spec",
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["operations"],
+        "properties": {
+            "spec_version": {"type": "integer", "const": SPEC_VERSION},
+            "units": {"type": "string", "enum": list(UNITS)},
+            "sheet": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["width", "height"],
+                "properties": {"width": {"type": "number", "exclusiveMinimum": 0}, "height": {"type": "number", "exclusiveMinimum": 0}, "margin": {"type": "number", "minimum": 0}},
+            },
+            "meta": {"type": "object"},
+            "operations": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": MAX_OPERATIONS,
+                "items": {
+                    "anyOf": [
+                        {"type": "object", "additionalProperties": False, "required": ["op", "x1", "y1", "x2", "y2"],
+                         "properties": {"op": {"const": "line"}, "x1": number, "y1": number, "x2": number, "y2": number, "layer": layer}},
+                        {"type": "object", "additionalProperties": False, "required": ["op", "x", "y", "width", "height"],
+                         "properties": {"op": {"const": "rectangle"}, "x": number, "y": number,
+                                        "width": {"type": "number", "exclusiveMinimum": 0, "maximum": MAX_COORD},
+                                        "height": {"type": "number", "exclusiveMinimum": 0, "maximum": MAX_COORD}, "layer": layer}},
+                        {"type": "object", "additionalProperties": False, "required": ["op", "cx", "cy", "radius"],
+                         "properties": {"op": {"const": "circle"}, "cx": number, "cy": number,
+                                        "radius": {"type": "number", "exclusiveMinimum": 0, "maximum": MAX_COORD}, "layer": layer}},
+                        {"type": "object", "additionalProperties": False, "required": ["op", "points"],
+                         "properties": {"op": {"const": "polyline"}, "points": {"type": "array", "minItems": 2, "maxItems": MAX_POINTS, "items": point},
+                                        "closed": {"type": "boolean"}, "layer": layer}},
+                        {"type": "object", "additionalProperties": False, "required": ["op", "x", "y", "value"],
+                         "properties": {"op": {"const": "text"}, "x": number, "y": number,
+                                        "value": {"type": "string", "minLength": 1, "maxLength": MAX_TEXT},
+                                        "height": {"type": "number", "exclusiveMinimum": 0, "maximum": MAX_COORD},
+                                        "rotation": {"type": "number", "minimum": -360, "maximum": 360}, "layer": layer}},
+                        {"type": "object", "additionalProperties": False, "required": ["op", "name", "x", "y"],
+                         "properties": {"op": {"const": "symbol"}, "name": {"type": "string", "pattern": SYMBOL_RE.pattern},
+                                        "x": number, "y": number,
+                                        "scale": {"type": "number", "exclusiveMinimum": 0, "maximum": 1000},
+                                        "rotation": {"type": "number", "minimum": -360, "maximum": 360}, "layer": layer}},
+                    ]
+                },
+            },
+        },
+    }

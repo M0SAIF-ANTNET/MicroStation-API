@@ -1,0 +1,17 @@
+{
+  "id": "hist-2024-pump-room-layout",
+  "title": "Pump room layout with two pump bases (synthetic sample)",
+  "prompt": "ارسم غرفة طلمبات 6x4 متر وفيها قاعدتين طلمبة 1x1 متر وخط تغذية",
+  "tags": ["mechanical", "room", "m"],
+  "outcome": "approved",
+  "spec": {
+    "units": "m",
+    "operations": [
+      {"op": "rectangle", "x": 0, "y": 0, "width": 6, "height": 4, "layer": "ROOM"},
+      {"op": "rectangle", "x": 0.5, "y": 0.5, "width": 1, "height": 1, "layer": "EQUIPMENT"},
+      {"op": "rectangle", "x": 0.5, "y": 2.5, "width": 1, "height": 1, "layer": "EQUIPMENT"},
+      {"op": "polyline", "points": [[1.5, 1.0], [3.0, 1.0], [3.0, 3.0], [1.5, 3.0]], "layer": "PIPING"},
+      {"op": "text", "x": 0.5, "y": 4.2, "value": "PUMP ROOM", "height": 0.25, "layer": "ANNOTATION"}
+    ]
+  }
+}
