@@ -5,15 +5,25 @@
     "storage": "data/projects.sqlite3",
     "seed": "C:/cad-ai/seed.dgn",
     "rules": "backend/engineering-knowledge/rules/default_rules.json",
-    "symbols": ["drawing-engine/symbols/library/basic.json"],
+    "symbols": [
+      "drawing-engine/symbols/library/basic.json"
+    ],
     "web": "apps/web-platform"
   },
   "network": {
     "allow_outbound": false,
     "allowed_hosts": [],
-    "local_model": { "host": "127.0.0.1", "port": 11434 }
+    "local_model": {
+      "host": "127.0.0.1",
+      "port": 11434
+    }
   },
-  "planner": { "default": "rule_based", "max_attempts": 2, "retrieval_results": 2, "timeout": 120 },
+  "planner": {
+    "default": "rule_based",
+    "max_attempts": 2,
+    "retrieval_results": 2,
+    "timeout": 120
+  },
   "backend": {
     "default": "svg",
     "microstation_v8i": {
@@ -22,6 +32,48 @@
       "timeout": 180
     }
   },
-  "logging": { "include_content": false, "max_bytes": 8388608 },
-  "api": { "host": "127.0.0.1", "port": 8765 }
+  "logging": {
+    "include_content": false,
+    "max_bytes": 8388608
+  },
+  "api": {
+    "host": "127.0.0.1",
+    "port": 8765
+  },
+  "intake": {
+    "roots": [
+      {
+        "label": "project",
+        "path": "C:/cad-ai/projects/current",
+        "content": "company"
+      }
+    ],
+    "limits": {
+      "max_files": 400,
+      "max_file_bytes": 1048576,
+      "max_total_bytes": 8388608,
+      "max_depth": 6
+    }
+  },
+  "project": {
+    "planners": [
+      "rule_based"
+    ],
+    "model": "",
+    "max_sections": 8,
+    "max_ops_per_section": 200,
+    "max_ops": 2000
+  },
+  "online": {
+    "mode": "disabled",
+    "provider": {
+      "kind": "openai_compatible",
+      "base_url": "",
+      "model": "",
+      "api_key_env": "CADAI_ONLINE_KEY"
+    },
+    "allowed_hosts": [],
+    "max_payload_bytes": 32768,
+    "timeout": 60
+  }
 }

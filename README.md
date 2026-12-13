@@ -1,17 +1,18 @@
 # MicroStation-API (cadai)
 
-An offline pipeline that turns an engineer's request into a drawing file. An engineer writes
-what they want in Arabic or English, the pipeline produces a validated drawing spec, and a
-backend draws it: MicroStation V8i returns a `.dgn`, and SVG/DXF work with no CAD install at all.
+An offline pipeline that turns engineering intent into a drawing file. An engineer writes what they
+want in Arabic or English, or points the tool at an approved project folder, and the pipeline
+produces validated drawing sections and a backend draws them: MicroStation V8i returns a `.dgn`, and
+SVG/DXF work with no CAD install at all.
 
-Everything runs on one machine. There is no cloud service, no telemetry, no remote dependency,
-and no fallback to an online model. See [docs/operations/offline-deployment.md](docs/operations/offline-deployment.md)
+Everything runs on one machine. There is no cloud service, no telemetry, no remote dependency, and no
+fallback to an online model. See [docs/operations/offline-deployment.md](docs/operations/offline-deployment.md)
 for what the code enforces and what company IT still has to own.
 
 ```
-prompt -> planner -> drawing spec (IR) -> company rules -> geometry -> backend -> artifact
-              ^                                     |
-              +---- similar past drawings ----------+   (local retrieval, not training)
+prompt or approved folder -> brief -> sections -> composed sheet -> backend -> artifact
+                                ^                     |
+                                +-- retrieval, rules, open-source conventions (no training)
 ```
 
 ## Quick start (no CAD needed)
@@ -28,6 +29,58 @@ python demo/evaluate.py                           # 10 example prompts, pass/fai
 
 Arabic works too: `python -m cadai.cli plan --prompt "مستطيل 100x60 في (0,0) ونص \"COVER\" عند (5,70)" --units mm`
 
+## Complex projects from a folder
+
+Point the tool at one approved folder, get a brief with provenance, then one composed drawing:
+
+```bash
+python -m cadai.cli intake --root site=~/projects/pump-room --out intake/pump-room
+python -m cadai.cli project --intake intake/pump-room --backend dxf --learning ezdxf,svg2
+python demo/run_project.py                        # a synthetic project, end to end, offline
+```
+
+* **Intake** reads only the approved roots: symlinks are skipped, hidden and vendor folders are
+  skipped, every file has a size budget, and every fact is tagged with file and line. PDF/DOCX/DWG
+  files are listed with the reason they were not read. See [docs/intake.md](docs/intake.md).
+* **Sections** are planned one at a time. Each has its own budget, planner and provenance. A section
+  that cannot be drawn is reported with the real error and the rest of the project still runs.
+* **Composition** places sections as panels on one sheet. Geometry is translated, never scaled, so a
+  120 mm plate stays 120 mm. A sheet that is too small is grown and reported, not shrunk.
+  See [docs/project-orchestration.md](docs/project-orchestration.md).
+
+The job folder holds `brief.json`, `project.json` (what each section was, who drew it, what it came
+from), `validation.json`, per-section specs, `preview.svg` and the artifact.
+
+## Learning from open-source projects
+
+A curated catalog of real projects (ezdxf, LibreCAD, FreeCAD, OpenSCAD, CadQuery, OCCT, SVG 2) with
+licence, URL and short "what to learn" notes. Selected entries become **conventions** in the planner
+context: dimension-free notes about layers, DXF ordering and units. No model is trained and no source
+code is copied.
+
+```bash
+python -m cadai.cli learn --query "dxf layers"
+python -m cadai.cli learn --tags
+```
+
+See [docs/learning-sources.md](docs/learning-sources.md).
+
+## Optional online provider (off by default)
+
+Company mode never sends anything. A separate public demo exists for independently sourced public or
+synthetic material, and it needs three gates: `online.mode = public_demo`, an https host on
+`online.allowed_hosts`, and one exact payload approved by SHA-256. A company source in the context
+refuses the request before a payload exists. Keys are read from an environment variable and never
+written to a job, a log or a payload.
+
+```bash
+python -m cadai.cli project --intake intake/demo --online-sections sec-03-notes
+python -m cadai.cli online --approval jobs/<job>/online/sec-03-notes.approval.json --body
+python -m cadai.cli online --approval jobs/<job>/online/sec-03-notes.approval.json --digest <sha256>
+```
+
+See [docs/online-provider.md](docs/online-provider.md) for the contract and for what was not run.
+
 ## Quick start (MicroStation V8i on Windows)
 
 1. Copy `config/cadai.config.example.json` to `config/cadai.config.json` and set `paths.seed`,
@@ -39,15 +92,19 @@ Arabic works too: `python -m cadai.cli plan --prompt "مستطيل 100x60 في (
 4. `python -m cadai.cli doctor` then
    `python -m cadai.cli run --prompt "مستطيل 100x60 في (0,0)" --units mm --backend microstation_v8i`.
 
-The job folder `jobs/<job-id>/` holds the request, the spec, `plan.dat`, the VBA receipts, a
-preview and the log. `result.dgn` is issued only after V8i reopens the saved file and the
-element counts and bounding box match the plan. Full steps: [README-AR.md](README-AR.md).
+The job folder `jobs/<job-id>/` holds the request, the spec, `plan.dat`, the VBA receipts, a preview
+and the log. `result.dgn` is issued only after V8i reopens the saved file and the element counts and
+bounding box match the plan. Full steps: [README-AR.md](README-AR.md).
 
 ## What is in the box
 
 | Path | What it is |
 |---|---|
-| `cadai/` | The reference implementation (stdlib only): spec, rules, geometry, planners, retrieval, backends, jobs, API, CLI, worker |
+| `cadai/` | The reference implementation (stdlib only): spec, rules, geometry, planners, retrieval, intake, learning, project, online gate, backends, jobs, API, CLI, worker |
+| `cadai/intake/` | approved roots, safe reading, traced brief |
+| `cadai/project/` | section planning, composition, validation, project runner |
+| `cadai/learning/` | curated open-source catalog and conventions |
+| `cadai/online/` | opt-in public demo: policy, payload, approval, client |
 | `microstation-v8i/` | VBA macro, adapter notes, and the MDL/COM option for later |
 | `backend/ai-planner/` | Model prompts and the local-model contract |
 | `backend/engineering-knowledge/` | Company drafting rules as JSON |
@@ -55,9 +112,9 @@ element counts and bounding box match the plan. Full steps: [README-AR.md](READM
 | `drawing-engine/` | Symbol library and the drawing-engine notes |
 | `apps/web-platform/` | Dependency-free engineer web page served by the local API |
 | `windows-worker/` | Folder-queue worker for the Windows workstation that runs V8i |
-| `demo/` | Evaluation on example prompts, plus licence-checked public data notes |
-| `docs/` | Architecture, API, rules, logging, offline deployment, testing, backends, retrieval |
-| `tests/` | Offline unit, integration, security tests (`python -m unittest discover -s tests -t .`) |
+| `demo/` | Evaluation prompts, a synthetic project, licence-checked public data notes |
+| `docs/` | Architecture, API, intake, projects, learning, online contract, rules, logging, offline deployment, testing |
+| `tests/` | Offline unit, integration and security tests (`python -m unittest discover -s tests -t .`) |
 
 ## Adding a CAD program
 
@@ -67,22 +124,40 @@ See [docs/backends.md](docs/backends.md). AutoCAD-class output already works thr
 
 ## Company knowledge
 
-Finished jobs are indexed automatically, and the planner receives the closest approved drawings
-as context. That is retrieval, not fine-tuning: no model is trained, nothing leaves the machine,
-and the log records which past drawing was used. Company storage plugs in as an adapter
+Finished jobs and projects are indexed automatically, and the planner receives the closest approved
+drawings as context. That is retrieval, not fine-tuning: no model is trained, nothing leaves the
+machine, and the log records which past drawing was used. Company storage plugs in as an adapter
 (`sqlite://`, `dir://` on a mounted share); remote URLs are refused by design.
 See [docs/retrieval.md](docs/retrieval.md).
 
+## What this build can draw, and what it cannot
+
+Lines, rectangles, circles, polylines, text and symbol blocks, on one sheet of panels, as SVG, DXF R12
+or a DGN. It cannot draw arcs, ellipses, splines, hatches, dimension entities, multiple sheets in one
+DGN, or anything 3D. A request that needs one of those fails with a clear message rather than an
+approximation. The full table is in [docs/project-orchestration.md](docs/project-orchestration.md).
+
+## Local model note
+
+The model-facing JSON Schema uses anchored patterns (`^…$`). Ollama rejects an unanchored `pattern`
+with an HTTP 400 before the model runs, so the schema carries anchored equivalents of the same rules;
+Python-side validation is unchanged. Diagnose a 400 with:
+
+```bash
+python -m cadai.cli probe --model qwen2.5-coder:7b
+```
+
 ## Test status (read this before trusting a drawing)
 
-Verified offline on Linux with synthetic fixtures: 67 unit/integration/security tests, the
-10-case demo evaluation, SVG and DXF output, the job lifecycle, the API, the receipts protocol
-through a fake station, and the network guard.
+Verified offline on Linux with synthetic fixtures: **136** unit/integration/security tests, the
+10-case demo evaluation, the synthetic project demo, SVG and DXF output, the job and project
+lifecycle, the API, the receipts protocol through a fake station, the network guard, and the online
+gate with an injected transport.
 
 Not verified, and needs a licensed Windows + V8i machine: compiling the VBA module, drawing and
-saving in V8i, the read-back verification pass, `EXIT` closing V8i, level creation, Arabic text in
-a DGN, and a real local model. Treat the first drawings as a smoke test, not production output.
-Details: [docs/testing.md](docs/testing.md).
+saving in V8i, the read-back verification pass, `EXIT` closing V8i, level creation, Arabic text in a
+DGN, and a real local model. The online provider has never been called live. Treat the first drawings
+as a smoke test, not production output. Details: [docs/testing.md](docs/testing.md).
 
 ## Licence
 

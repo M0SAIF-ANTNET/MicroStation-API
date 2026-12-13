@@ -1,0 +1,364 @@
+"""Run a whole project: intake brief -> sections -> composition -> one drawing.
+
+One project is one job folder, with the same shape an engineer already knows:
+``status.json``, ``spec.json``, ``preview.svg``, an artifact and a log. What is
+new is that the job also carries ``project.json`` (what each section was, which
+planner drew it, where its facts came from), ``validation.json`` and a folder of
+per-section specs.
+
+The runner never sends anything to an online provider on its own. It writes the
+exact payload and an approval file, marks the section ``online_pending``, and
+waits for an approved digest.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+from uuid import uuid4
+
+from ..backends import BackendError, RenderContext, build_backend
+from ..backends.svg_backend import render_svg
+from ..config import Config
+from ..geometry import bbox, compile_spec, counts
+from ..intake.brief import ProjectBrief, SectionDraft
+from ..knowledge import apply_rules, load_rules
+from ..learning import LearningError, Selection, chosen, conventions, selection_document
+from ..netguard import OfflineViolation
+from ..online import (OnlinePlanProvider, OnlinePolicy, OnlineRefused, approve as approve_payload,
+                      build_section_payload, check as check_approval, create_request, load as load_approval,
+                      root_contents)
+from ..planner import PlannerError, build_planner
+from ..planner.rule_based import SectionRuleBasedPlanner
+from ..retrieval import ProjectRecord, open_store
+from ..runlog import RunLog
+from ..specification import Sheet, Spec, SpecError, UNITS_TO_MM
+from .compose import compose
+from .orchestrator import ProjectOrchestrator
+from .section import SectionResult
+from .validate import validate_project
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _hash_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+class ProjectRunner:
+    def __init__(self, config: Config, *, log: RunLog | None = None, store: Any = None,
+                 library: Mapping[str, Any] | None = None, rules: Mapping[str, Any] | None = None,
+                 planners: Mapping[str, Any] | None = None, online_provider: Any = None) -> None:
+        self.config = config
+        self.jobs_root = Path(config.get("paths.jobs"))
+        self.jobs_root.mkdir(parents=True, exist_ok=True)
+        self.log = log or RunLog(config.get("paths.logs"), jobs_root=self.jobs_root,
+                                 max_bytes=int(config.get("logging.max_bytes", 8 * 1024 * 1024)))
+        self.log.set_jobs_root(self.jobs_root)
+        rules_path = config.get("paths.rules")
+        self.rules = dict(rules) if rules is not None else load_rules(
+            rules_path if rules_path and Path(rules_path).exists() else None)
+        self.library = dict(library or {})
+        self.store = store
+        self._store_error: str | None = None
+        if self.store is None:
+            try:
+                self.store = open_store(config.get("paths.storage") or "memory://")
+            except OfflineViolation as exc:
+                self._store_error = str(exc)
+        self._planners = dict(planners or {})
+        self.online_provider = online_provider
+
+    # -- planners ------------------------------------------------------
+    def _planner(self, name: str, model: str = "") -> Any:
+        if name in self._planners:
+            return self._planners[name]
+        if name == "rule_based":
+            # Sections mix drawing lines with prose, so the section planner reads
+            # line by line and reports what it could not read.
+            return SectionRuleBasedPlanner()
+        planner = build_planner(name, self.config)
+        if model and hasattr(planner, "model"):
+            planner.model = model
+        return planner
+
+    def _planner_names(self, requested: Sequence[str] | None) -> list[str]:
+        if requested:
+            return [str(name).strip().lower() for name in requested]
+        configured = self.config.get("project.planners") or ["rule_based"]
+        if isinstance(configured, str):
+            configured = [configured]
+        return [str(name).strip().lower() for name in configured]
+
+    # -- job helpers ---------------------------------------------------
+    def _job_dir(self) -> tuple[str, Path]:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        job_id = f"proj-{stamp}-{uuid4().hex[:6]}"
+        job_dir = self.jobs_root / job_id
+        job_dir.mkdir(parents=True, exist_ok=False)
+        return job_id, job_dir
+
+    def _write(self, path: Path, payload: Any) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_suffix(path.suffix + ".tmp")
+        temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        temp.replace(path)
+
+    def _write_status(self, job_dir: Path, status: dict) -> None:
+        status["updated_at"] = _now()
+        self._write(job_dir / "status.json", status)
+
+    # -- online path ---------------------------------------------------
+    def _online_sections(self, brief: ProjectBrief, drafts: Mapping[str, SectionDraft], results: list[SectionResult],
+                         wanted: Sequence[str], *, job_dir: Path, approval_dir: Path | None,
+                         conventions_lines: Sequence[str]) -> list[dict]:
+        records: list[dict] = []
+        if not wanted:
+            return records
+        try:
+            policy = OnlinePolicy.from_config(self.config)
+            contents = root_contents(self.config)
+        except OnlineRefused as exc:
+            return [{"section": section_id, "status": "refused", "error": str(exc)} for section_id in wanted]
+        provider = self.online_provider or OnlinePlanProvider(policy)
+        for section_id in wanted:
+            draft = drafts.get(section_id)
+            result = next((item for item in results if item.id == section_id), None)
+            if draft is None or result is None:
+                records.append({"section": section_id, "status": "unknown_section",
+                                "error": "no such section in this project"})
+                continue
+            try:
+                payload = build_section_payload(
+                    {"id": draft.id, "title": draft.title}, policy=policy, units=brief.units,
+                    sources=result.sources, contents=contents, conventions=conventions_lines,
+                    section_text=brief.section_text(draft),
+                )
+            except OnlineRefused as exc:
+                result.status = "unsupported"
+                result.error = str(exc)
+                records.append({"section": section_id, "status": "refused", "error": str(exc)})
+                continue
+            # The review file always lands in the job folder. An approved record is
+            # read from the separate approval folder, never overwritten by a new request.
+            request_path = job_dir / "online" / f"{section_id}.approval.json"
+            create_request(payload, request_path, kind="online_section",
+                           note="one section of one project; review the body before approving")
+            entry = {"section": section_id, "status": "approval_pending", "approval_file": str(request_path),
+                     "digest": payload.digest, "bytes": len(payload.body), "host": payload.host}
+            approved_record = None
+            if approval_dir is not None:
+                candidate = Path(approval_dir) / f"{section_id}.approval.json"
+                entry["approved_record"] = str(candidate)
+                if candidate.is_file():
+                    approved_record = load_approval(candidate)
+            if approved_record is None:
+                result.status = "online_pending"
+                result.error = f"approval required for exactly this payload: {request_path}"
+                records.append(entry)
+                continue
+            try:
+                check_approval(approved_record, payload.digest)
+                raw = provider.plan(payload, approved_record)
+                spec = Spec.from_dict(raw, max_operations=int(self.rules.get("max_operations", 500)))
+                if spec.units == "unitless":
+                    spec = spec.with_units(brief.units)
+                adjusted, rule_report = apply_rules(spec, self.rules)
+                if not rule_report.ok:
+                    raise SpecError("; ".join(rule_report.errors))
+                primitives = compile_spec(adjusted, library=self.library)
+            except (OnlineRefused, SpecError, PlannerError, OfflineViolation) as exc:
+                result.status = "unsupported"
+                result.error = f"online provider: {exc}"
+                records.append({**entry, "status": "failed", "error": str(exc)})
+                continue
+            result.status = "planned"
+            result.planner = "online"
+            result.model = policy.model or None
+            result.spec = adjusted.to_dict()
+            result.primitives = primitives
+            result.op_count = adjusted.op_count
+            result.notes.append(f"drawn by the online provider after an approved payload ({payload.digest[:12]})")
+            records.append({**entry, "status": "sent"})
+            self.log.event("online", "approved section sent to the online provider", job_id=job_dir.name,
+                           section=section_id, host=payload.host, bytes=len(payload.body), digest=payload.digest[:12])
+        return records
+
+    # -- main entry ----------------------------------------------------
+    def submit(self, brief: ProjectBrief, *, title: str = "", units: str | None = None,
+               sheet: Mapping[str, Any] | None = None, backend: str = "", planner_names: Sequence[str] | None = None,
+               learning_ids: Sequence[str] = (), online_sections: Sequence[str] = (),
+               approval_dir: str | Path | None = None, dry_run: bool = False,
+               max_sections: int | None = None) -> dict:
+        job_id, job_dir = self._job_dir()
+        started = _now()
+        backend_name = (backend or self.config.get("backend.default", "svg")).strip().lower()
+        section_drafts = list(brief.sections[: int(max_sections or self.config.get("project.max_sections", 8) or 8)])
+        drafts = {draft.id: draft for draft in section_drafts}
+        chosen_units = units or brief.units or "unitless"
+        status: dict[str, Any] = {
+            "job_id": job_id, "kind": "project", "state": "running", "stage": "created",
+            "backend": backend_name, "planner": "project", "model": None, "units": chosen_units,
+            "title": title or brief.title, "created_at": started, "finished_at": None, "artifact": None,
+            "preview": None, "spec_summary": None, "rules": None, "notes": [], "context_used": [],
+            "error": None, "stages": [], "sections": [], "validation": None, "online": [],
+        }
+        self._write_status(job_dir, status)
+        self.log.event("project", "project created", job_id=job_id, backend=backend_name,
+                       sections=len(section_drafts), units=chosen_units)
+
+        def stage(name: str, detail: str = "", **fields: Any) -> None:
+            status["stage"] = name
+            status["stages"].append({"stage": name, "at": _now(), "detail": detail})
+            self._write_status(job_dir, status)
+            self.log.event("stage", detail or name, job_id=job_id, **fields)
+
+        try:
+            selection = Selection(ids=list(learning_ids), reason="selected for this project")
+            learning = selection_document(selection) if selection.ids else {"reason": "", "sources": [], "conventions": []}
+            conventions_lines = list(learning.get("conventions") or [])
+            self._write(job_dir / "brief.json", brief.to_dict())
+            self._write(job_dir / "learning.json", learning)
+
+            stage("plan", f"planning {len(section_drafts)} section(s)")
+            backend_obj = build_backend(backend_name, self.config)
+            capabilities = sorted(getattr(backend_obj, "capabilities", ()))
+            orchestrator = ProjectOrchestrator(
+                planners={name: self._planner(name, self.config.get("project.model", "") or "")
+                          for name in self._planner_names(planner_names)},
+                rules=self.rules, library=self.library, store=self.store, log=self.log,
+                max_attempts=int(self.config.get("planner.max_attempts", 2)),
+                retrieval_results=int(self.config.get("planner.retrieval_results", 0) or 0),
+                capabilities=capabilities,
+                max_ops_per_section=int(self.config.get("project.max_ops_per_section", 200) or 200),
+                job_id=job_id,
+            )
+            results = orchestrator.run(brief, planner_names=self._planner_names(planner_names),
+                                       sections=section_drafts)
+
+            if online_sections:
+                stage("online", "checking the online path for requested sections")
+                status["online"] = self._online_sections(
+                    brief, drafts, results, online_sections, job_dir=job_dir,
+                    approval_dir=Path(approval_dir) if approval_dir else None,
+                    conventions_lines=conventions_lines)
+
+            planned = [item for item in results if item.planned]
+            for item in results:
+                section_dir = job_dir / "sections" / item.id
+                section_dir.mkdir(parents=True, exist_ok=True)
+                self._write(section_dir / "section.json", item.to_dict())
+                if item.spec is not None:
+                    (section_dir / "spec.json").write_text(
+                        json.dumps(item.spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                if item.primitives:
+                    (section_dir / "preview.svg").write_text(
+                        render_svg(item.primitives, title=f"{job_id}/{item.id}", units=chosen_units),
+                        encoding="utf-8")
+            status["sections"] = [item.to_dict() for item in results]
+            status["notes"] = [f"{item.id}: {item.status}" + (f" ({item.error})" if item.error else "")
+                               for item in results]
+
+            if not planned:
+                raise SpecError("no section could be drawn: " + "; ".join(
+                    f"{item.id}: {item.error or item.status}" for item in results))
+
+            stage("compose", f"composing {len(planned)} section(s) onto one sheet")
+            text_mm = max(3.5, float(self.rules.get("min_text_height_mm", 2.0) or 2.0))
+            composed = compose(
+                [{"id": item.id, "title": item.title, "spec": item.spec, "primitives": item.primitives}
+                 for item in planned],
+                units=chosen_units, sheet=sheet, text_height=text_mm / UNITS_TO_MM[chosen_units],
+            )
+            adjusted, rule_report = apply_rules(composed.spec, self.rules)
+            if not rule_report.ok:
+                raise SpecError("; ".join(rule_report.errors))
+            primitives = compile_spec(adjusted, library=self.library)
+            missing = {prim["kind"] for prim in primitives} - set(capabilities)
+            if missing:
+                raise BackendError(f"the {backend_name} backend cannot draw: {', '.join(sorted(missing))}")
+
+            validation = validate_project(sections=results, composed=composed, brief=brief,
+                                          max_project_ops=int(self.config.get("project.max_ops", 2000) or 2000))
+            self._write(job_dir / "validation.json", validation)
+            status["validation"] = validation
+            if not validation["ok"]:
+                raise SpecError("; ".join(validation["errors"]))
+
+            (job_dir / "spec.json").write_text(adjusted.to_json(), encoding="utf-8")
+            preview = job_dir / "preview.svg"
+            preview.write_text(render_svg(primitives, title=job_id, units=chosen_units), encoding="utf-8")
+            status["preview"] = "preview.svg"
+            status["spec_summary"] = {
+                "planner": "project", "model": None, "units": adjusted.units,
+                "operations": adjusted.kinds(), "op_count": adjusted.op_count,
+                "sections": {item.id: item.status for item in results},
+                "panels": composed.report.get("panels"), "sheet": composed.report.get("sheet_used"),
+                "context_used": [],
+            }
+            status["rules"] = rule_report.to_dict()
+            stage("compiled", f"{len(primitives)} primitives across {composed.report.get('panels')} panel(s)",
+                  primitives=counts(primitives), bounds=bbox(primitives))
+
+            project_record = {
+                "job_id": job_id, "title": status["title"], "units": adjusted.units,
+                "sections": [item.to_dict() for item in results],
+                "panels": [panel.to_dict() for panel in composed.panels],
+                "composition": composed.report, "validation": validation,
+                "learning": learning, "online": status["online"],
+                "intake": {"sources": brief.sources, "requirements": len(brief.requirements),
+                           "errors": brief.errors, "notes": brief.notes},
+                "backend": backend_name,
+            }
+            self._write(job_dir / "project.json", project_record)
+
+            if dry_run:
+                status.update(state="planned", stage="dry_run", finished_at=_now())
+                self._write_status(job_dir, status)
+                self.log.event("project", "dry run finished, nothing drawn", job_id=job_id)
+                return status
+
+            stage("render", f"drawing with {backend_name}")
+            artifact = backend_obj.render(RenderContext(job_dir=job_dir, job_id=job_id, spec=adjusted,
+                                                        primitives=primitives, log=self.log))
+            if not artifact.path.is_file():
+                raise BackendError("the backend reported success but no file exists")
+            status["artifact"] = {"name": artifact.path.name, "kind": artifact.kind, "mime": artifact.mime,
+                                  "bytes": artifact.path.stat().st_size, "sha256": _hash_file(artifact.path),
+                                  "details": artifact.details}
+            partial = any(item.status != "planned" for item in results)
+            status["state"] = "partial" if partial else "succeeded"
+            status["stage"] = "done"
+            status["finished_at"] = _now()
+            self._write_status(job_dir, status)
+            self.log.event("project", "project finished", job_id=job_id, state=status["state"],
+                           sections=len(results), artifact=artifact.path.name)
+            self._index(job_id, brief, adjusted, status)
+            return status
+        except (SpecError, BackendError, PlannerError, OfflineViolation, OSError, LearningError) as exc:
+            status.update(state="failed", stage="failed", error=str(exc), finished_at=_now())
+            self._write_status(job_dir, status)
+            self.log.event("project", f"project failed: {exc}", job_id=job_id, level="error")
+            return status
+
+    def _index(self, job_id: str, brief: ProjectBrief, spec: Spec, status: dict) -> None:
+        if not self.store:
+            return
+        try:
+            self.store.index(ProjectRecord(
+                id=job_id, title=status.get("title") or brief.title,
+                prompt=" ".join([brief.title] + [section.title for section in brief.sections]),
+                spec=spec.to_dict(), tags=["project", spec.units, str(status.get("backend") or "")],
+                created_at=str(status.get("created_at") or ""), source="project",
+                outcome=str(status.get("state") or "unknown")))
+            self.log.event("retrieval", "project indexed for future reference", job_id=job_id)
+        except Exception as exc:  # indexing must never fail a finished drawing
+            self.log.event("retrieval", f"project indexing failed: {exc}", job_id=job_id, level="warning")

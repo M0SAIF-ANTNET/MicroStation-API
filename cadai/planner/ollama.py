@@ -8,16 +8,23 @@ from __future__ import annotations
 import json
 import re
 from typing import Any
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .. import netguard
-from ..specification import schema
+from ..specification import schema, schema_patterns
 from .base import PlanRequest, PlannerError, PlannerResult, system_prompt
 
 NAME = "ollama"
 MODEL_RE = re.compile(r"[A-Za-z0-9._:\-/]{1,120}\Z")
 MAX_RESPONSE = 256 * 1024
+
+
+def schema_compat() -> dict:
+    """Report whether every schema pattern is anchored the way Ollama requires."""
+    patterns = schema_patterns()
+    unanchored = [pattern for pattern in patterns if not (pattern.startswith("^") and pattern.endswith("$"))]
+    return {"patterns": len(patterns), "anchored": not unanchored, "unanchored": unanchored}
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -49,6 +56,63 @@ class OllamaPlanner:
         if lowered.endswith("-cloud") or ":cloud" in lowered or lowered.endswith(":latest-cloud"):
             raise PlannerError("cloud model tags are refused; the pipeline only runs local weights")
         return model
+
+    # -- compatibility probe -------------------------------------------
+    def probe(self, *, model: str = "", timeout: int | None = None) -> dict:
+        """Check the schema and, when a model is named, that it answers at all.
+
+        This is the diagnostic an engineer runs after an HTTP 400: it separates
+        "the schema the server received is invalid" from "the model or server is
+        not running", and it never draws anything.
+        """
+        report: dict = {"schema": schema_compat(), "host": self.host, "port": self.port}
+        model_tag = model or self.model
+        if not model_tag:
+            report.update(model_requested=False, ok=report["schema"]["anchored"])
+            return report
+        try:
+            report["model"] = self._model(model_tag)
+            url = self._endpoint()
+        except PlannerError as exc:
+            report.update(model_requested=True, ok=False, error=str(exc))
+            return report
+        tags_url = url.rsplit("/", 1)[0] + "/tags"
+        opener = build_opener(ProxyHandler({}), _NoRedirect())
+        try:
+            with opener.open(Request(tags_url, method="GET"), timeout=int(timeout or min(self.timeout, 20))) as response:
+                listed = json.loads(response.read(256 * 1024) or b"{}")
+            names = [item.get("name") for item in listed.get("models", []) if isinstance(item, dict)]
+            report["available_models"] = sorted(name for name in names if isinstance(name, str))
+            report["model_installed"] = report["model"] in report["available_models"]
+        except (URLError, OSError, ValueError, json.JSONDecodeError) as exc:
+            report.update(model_requested=True, ok=False, error=f"the local server did not answer ({exc})")
+            return report
+        payload = json.dumps({
+            "model": report["model"],
+            "stream": False,
+            "format": schema(),
+            "options": {"temperature": 0, "num_predict": 16},
+            "messages": [
+                {"role": "system", "content": "Reply with JSON only."},
+                {"role": "user", "content": 'Return {"operations": []} and nothing else.'},
+            ],
+        }).encode("utf-8")
+        try:
+            with opener.open(Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST"),
+                             timeout=int(timeout or min(self.timeout, 60))) as response:
+                status = int(getattr(response, "status", 200))
+                response.read(256 * 1024)
+            report["request_accepted"] = 200 <= status < 300
+        except HTTPError as exc:
+            detail = exc.read(4096).decode("utf-8", "replace")
+            report.update(model_requested=True, ok=False, request_accepted=False,
+                          error=f"the server refused the request with HTTP {exc.code}: {detail[:400]}")
+            return report
+        except URLError as exc:
+            report.update(model_requested=True, ok=False, error=f"the local model did not answer ({exc})")
+            return report
+        report.update(model_requested=True, ok=bool(report["schema"]["anchored"] and report["request_accepted"]))
+        return report
 
     # -- call ----------------------------------------------------------
     def plan(self, request: PlanRequest, *, model: str | None = None, feedback: str = "") -> PlannerResult:

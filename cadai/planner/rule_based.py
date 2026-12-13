@@ -167,6 +167,57 @@ def parse(prompt: str, *, units: str = "unitless") -> tuple[dict, list[str]]:
     return {"operations": operations, "units": units}, notes
 
 
+def parse_lines(prompt: str, *, units: str = "unitless") -> tuple[dict, list[str], list[str]]:
+    """Read a section line by line, keeping what is understood and naming what is not.
+
+    A section of a real project mixes drawing lines with prose ("plate thickness
+    6 mm"). The whole-section parser refuses the mix; this reads each line on its
+    own and returns the lines it could not read, so the caller can report them
+    instead of drawing a guess.
+    """
+    operations: list[dict] = []
+    notes: list[str] = []
+    skipped: list[str] = []
+    active_units = units
+    for line in (prompt or "").splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        try:
+            raw, line_notes = parse(text, units=active_units)
+        except PlannerError:
+            skipped.append(text[:160])
+            continue
+        operations.extend(raw["operations"])
+        notes.extend(line_notes)
+        if raw.get("units") and raw["units"] != "unitless":
+            active_units = raw["units"]
+    if not operations:
+        raise PlannerError("no drawing operation was found in any line of this section")
+    return {"operations": operations, "units": active_units}, notes, skipped
+
+
+class SectionRuleBasedPlanner:
+    """Rule-based planner used for one section of a project.
+
+    It tries the section as one request first (strict), then line by line. What
+    it could not read is returned as notes starting with ``skipped line:`` so the
+    job can list it; nothing is invented and nothing is silently dropped.
+    """
+
+    name = NAME
+
+    def plan(self, request: PlanRequest) -> PlannerResult:
+        try:
+            raw, notes = parse(request.prompt, units=request.units)
+            return PlannerResult(raw=raw, planner=NAME, model=None, notes=notes)
+        except PlannerError as whole_error:
+            raw, notes, skipped = parse_lines(request.prompt, units=request.units)
+            notes = [f"read line by line after the whole section was refused: {whole_error}"] + notes
+            notes.extend(f"skipped line: {line}" for line in skipped)
+            return PlannerResult(raw=raw, planner=NAME, model=None, notes=notes)
+
+
 class RuleBasedPlanner:
     name = NAME
 

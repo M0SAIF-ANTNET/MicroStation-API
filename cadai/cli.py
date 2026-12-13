@@ -10,9 +10,15 @@ from pathlib import Path
 from . import __version__, netguard
 from .backends import build_backend, describe_backends
 from .config import load_config
+from .intake import ApprovedRoots, run_intake
+from .intake.brief import ProjectBrief
 from .jobs import JobManager, JobRequest
 from .knowledge import load_rules
+from .learning import LearningError, available_tags, chosen, load_catalog, select
+from .online import OnlinePolicy, OnlineRefused, approve as approve_payload, load as load_approval
 from .planner import PlannerError, build_planner
+from .planner.ollama import OllamaPlanner, schema_compat
+from .project import ProjectRunner
 from .retrieval import index_fixtures, index_jobs, open_store
 from .runlog import RunLog
 from .specification import UNITS, SpecError, schema
@@ -31,6 +37,34 @@ def _manager(config, *, store_url: str | None = None) -> JobManager:
     if store_url:
         store = open_store(store_url)
     return JobManager(config, library=library, store=store)
+
+
+def _split(text: str | None) -> list[str]:
+    if not text:
+        return []
+    return [item.strip() for item in str(text).replace(" ", ",").split(",") if item.strip()]
+
+
+def _approved_roots(args, config) -> ApprovedRoots:
+    raw = list(getattr(args, "root", []) or [])
+    if not raw:
+        configured = config.get("intake.roots") or []
+        if not configured:
+            raise SystemExit("no approved root: pass --root LABEL=PATH (repeatable) or set intake.roots")
+        return ApprovedRoots(configured)
+    roots = []
+    for index, item in enumerate(raw):
+        if "=" in item:
+            label, path = item.split("=", 1)
+        else:
+            label, path = f"root{index + 1}", item
+        roots.append({"label": label.strip(), "path": path.strip()})
+    return ApprovedRoots(roots)
+
+
+def _library(config) -> dict:
+    symbols = [str(path) for path in (config.get("paths.symbols") or []) if Path(path).exists()]
+    return load_library(symbols) if symbols else {}
 
 
 def _sheet(text: str | None):
@@ -100,6 +134,100 @@ def cmd_ingest(args, config) -> int:
     return 0
 
 
+def cmd_intake(args, config) -> int:
+    roots = _approved_roots(args, config)
+    limits = dict(config.get("intake.limits") or {})
+    for flag in ("max_files", "max_file_bytes", "max_total_bytes", "max_depth"):
+        value = getattr(args, flag, None)
+        if value:
+            limits[flag] = value
+    if args.out:
+        out = Path(args.out)
+    else:
+        from datetime import datetime, timezone
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        out = Path(config.get("paths.jobs")) / f"intake-{stamp}"
+    manifest = run_intake(roots, limits=limits, out_dir=out, title=args.title)
+    brief = manifest["brief"]
+    print(json.dumps({
+        "intake": str(out),
+        "roots": manifest["roots"],
+        "files_listed": len(manifest["scan"]["files"]),
+        "files_read": len(manifest["sources"]),
+        "skipped": manifest["scan"]["skipped"],
+        "title": brief["title"],
+        "units": brief["units"],
+        "requirements": len(brief["requirements"]),
+        "sections": [{"id": section["id"], "title": section["title"],
+                      "requirements": len(section["requirement_ids"])} for section in brief["sections"]],
+        "errors": manifest["errors"][:10],
+        "notes": brief["notes"],
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_learn(args, config) -> int:
+    if args.tags:
+        print(json.dumps({"tags": available_tags()}, indent=2))
+        return 0
+    if args.ids:
+        entries = chosen(_split(args.ids))
+    else:
+        entries = select(args.query or "", tags=_split(args.tag), limit=args.limit)
+    print(json.dumps({"query": args.query or "", "sources": [entry.to_dict() for entry in entries]},
+                     ensure_ascii=False, indent=2))
+    return 0 if entries else 1
+
+
+def cmd_project(args, config) -> int:
+    if not args.intake:
+        raise SystemExit("--intake is required: a folder with brief.json, or a brief.json/intake.json file")
+    path = Path(args.intake)
+    brief_path = (path / "brief.json") if path.is_dir() else path
+    if not brief_path.is_file():
+        raise SystemExit(f"{brief_path} not found; run `cadai intake` first")
+    brief = ProjectBrief.load(brief_path)
+    runner = ProjectRunner(config, library=_library(config))
+    status = runner.submit(
+        brief, title=args.title, units=args.units or None, sheet=_sheet(args.sheet), backend=args.backend,
+        planner_names=_split(args.planner), learning_ids=_split(args.learning),
+        online_sections=_split(args.online_sections), approval_dir=args.approval_dir or None,
+        dry_run=args.dry_run, max_sections=args.max_sections,
+    )
+    print(json.dumps(status, ensure_ascii=False, indent=2))
+    if status.get("artifact"):
+        print(f"\nartifact: {Path(config.get('paths.jobs')) / status['job_id'] / status['artifact']['name']}")
+    else:
+        print(f"\njob folder: {Path(config.get('paths.jobs')) / status['job_id']}", file=sys.stderr)
+    return 0 if status["state"] in ("succeeded", "partial", "planned") else 1
+
+
+def cmd_online(args, config) -> int:
+    record = load_approval(args.approval)
+    if args.digest:
+        record = approve_payload(args.approval, args.digest, approved_by=args.approved_by)
+        print(json.dumps({"status": record["status"], "digest": record["digest"],
+                          "approved_by": record["approved_by"], "approved_at": record["approved_at"]}, indent=2))
+        return 0
+    shown = {key: value for key, value in record.items() if key != "body"}
+    print(json.dumps(shown, ensure_ascii=False, indent=2))
+    if args.body:
+        print("\n--- exact payload body ---\n" + str(record.get("body") or ""))
+    else:
+        print("\n(the exact body is in the file; add --body to print it)")
+    return 0
+
+
+def cmd_probe(args, config) -> int:
+    model_config = config.get("network.local_model") or {}
+    planner = OllamaPlanner(host=model_config.get("host", "127.0.0.1"),
+                            port=int(model_config.get("port", 11434)), model=args.model or "",
+                            timeout=int(config.get("planner.timeout", 120)))
+    report = planner.probe(model=args.model or "", timeout=args.timeout or None)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0 if report.get("ok") else 1
+
+
 def cmd_backends(args, config) -> int:
     print(json.dumps(describe_backends(), indent=2))
     return 0
@@ -118,6 +246,13 @@ def cmd_doctor(args, config) -> int:
 
     add("python", sys.version_info >= (3, 10), f"{sys.version.split()[0]} (needs 3.10+)")
     add("network policy", True, netguard.guard_status()["policy"] + " (enforced in-process)")
+    try:
+        policy = OnlinePolicy.from_config(config)
+        add("online provider", True, f"{policy.mode} (company mode stays offline)")
+    except OnlineRefused as exc:
+        add("online provider", False, str(exc))
+    roots = config.get("intake.roots") or []
+    add("approved intake roots", True, f"{len(roots)} configured" if roots else "none configured (intake needs --root)")
     for key in ("jobs", "logs"):
         path = Path(config.get(f"paths.{key}"))
         try:
@@ -219,6 +354,53 @@ def build_parser() -> argparse.ArgumentParser:
     ingest.add_argument("--jobs", action="store_true")
     ingest.add_argument("--store", default="")
     ingest.set_defaults(func=cmd_ingest)
+
+    intake = sub.add_parser("intake", help="read an approved folder and write a traced brief")
+    intake.add_argument("--root", action="append", default=[], metavar="LABEL=PATH",
+                        help="an approved read-only folder; repeatable")
+    intake.add_argument("--out", default="", help="where to write intake.json and brief.json")
+    intake.add_argument("--title", default="")
+    intake.add_argument("--max-files", dest="max_files", type=int)
+    intake.add_argument("--max-file-bytes", dest="max_file_bytes", type=int)
+    intake.add_argument("--max-total-bytes", dest="max_total_bytes", type=int)
+    intake.add_argument("--max-depth", dest="max_depth", type=int)
+    intake.set_defaults(func=cmd_intake)
+
+    learn = sub.add_parser("learn", help="list or select curated open-source learning sources")
+    learn.add_argument("--query", default="")
+    learn.add_argument("--tag", default="", help="comma-separated tags")
+    learn.add_argument("--ids", default="", help="comma-separated catalog ids to resolve")
+    learn.add_argument("--tags", action="store_true", help="list every available tag")
+    learn.add_argument("--limit", type=int, default=5)
+    learn.set_defaults(func=cmd_learn)
+
+    project = sub.add_parser("project", help="plan and draw a whole project from an intake brief")
+    project.add_argument("--intake", default="", help="folder with brief.json, or a brief.json/intake.json file")
+    project.add_argument("--title", default="")
+    project.add_argument("--units", default="", help="override the brief's units")
+    project.add_argument("--sheet", default="", help="requested sheet as WIDTHxHEIGHT, e.g. 420x297")
+    project.add_argument("--backend", default="", help="svg, dxf or microstation_v8i")
+    project.add_argument("--planner", default="", help="ordered planners, e.g. rule_based,ollama")
+    project.add_argument("--learning", default="", help="comma-separated catalog ids used as conventions")
+    project.add_argument("--online-sections", dest="online_sections", default="",
+                         help="section ids allowed to use the approved online path")
+    project.add_argument("--approval-dir", dest="approval_dir", default="",
+                         help="folder holding already-approved payload records")
+    project.add_argument("--max-sections", dest="max_sections", type=int)
+    project.add_argument("--dry-run", dest="dry_run", action="store_true")
+    project.set_defaults(func=cmd_project)
+
+    online = sub.add_parser("online", help="review or approve one exact online payload")
+    online.add_argument("--approval", required=True, help="the approval file written by a project run")
+    online.add_argument("--digest", default="", help="approve this digest (must match the file)")
+    online.add_argument("--approved-by", dest="approved_by", default="engineer")
+    online.add_argument("--body", action="store_true", help="print the exact payload body too")
+    online.set_defaults(func=cmd_online)
+
+    probe = sub.add_parser("probe", help="check the model-facing schema and, optionally, the local model")
+    probe.add_argument("--model", default="", help="local model tag, e.g. qwen2.5-coder:7b")
+    probe.add_argument("--timeout", type=int, default=0)
+    probe.set_defaults(func=cmd_probe)
 
     backends = sub.add_parser("backends", help="list drawing backends")
     backends.set_defaults(func=cmd_backends)
