@@ -133,8 +133,10 @@ def conventions(entries: Sequence[LearningSource], *, limit: int = 8) -> list[st
 def selection_document(selection: Selection, *, catalog: Sequence[LearningSource] | None = None) -> dict:
     """A record of what was selected, so a job can show where its conventions came from."""
     entries = chosen(selection.ids, catalog=catalog)
+    items = [{"text": f"{entry.name} ({entry.license}): {note}", "content_class": "public", "source_id": entry.id}
+             for entry in entries for note in entry.learn[:2]]
     return {"reason": selection.reason, "sources": [entry.to_dict() for entry in entries],
-            "conventions": conventions(entries)}
+            "conventions": conventions(entries), "convention_items": items}
 
 
 def available_tags(catalog: Sequence[LearningSource] | None = None) -> list[str]:

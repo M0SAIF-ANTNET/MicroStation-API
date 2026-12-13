@@ -26,6 +26,8 @@ DEFAULTS: dict[str, Any] = {
         "rules": "backend/engineering-knowledge/rules/default_rules.json",
         "symbols": ["drawing-engine/symbols/library/basic.json"],
         "web": "apps/web-platform",
+        "library": "data/library",
+        "archive_state": "data/company-archive.json",
     },
     "network": {
         # Deny by default. Even when allowed, only loopback hosts are reachable
@@ -61,8 +63,14 @@ DEFAULTS: dict[str, Any] = {
         "max_payload_bytes": 32768,
         "timeout": 60,
     },
+    "retrieval": {
+        # The company's old drawings: one read-only folder or mounted share.
+        # It must sit inside an approved intake root. Nothing here is ever sent.
+        "company": {"label": "company archive", "path": "", "max_files": 200,
+                    "max_file_bytes": 1048576, "max_total_bytes": 8388608, "max_depth": 4},
+    },
     "logging": {"include_content": False, "max_bytes": 8388608},
-    "api": {"host": "127.0.0.1", "port": 8765},
+    "api": {"host": "127.0.0.1", "port": 8765, "max_workers": 4},
 }
 
 
@@ -99,8 +107,10 @@ class Config:
         return candidate if candidate.is_absolute() else (self.root / candidate)
 
     def resolve_paths(self) -> None:
-        for key in ("jobs", "logs"):
-            self.data["paths"][key] = str(self.path(f"paths.{key}"))
+        for key in ("jobs", "logs", "library", "archive_state"):
+            value = self.get(f"paths.{key}")
+            if value and "://" not in str(value):
+                self.data["paths"][key] = str(self.path(f"paths.{key}"))
         storage = self.get("paths.storage")
         if storage and "://" not in str(storage):
             self.data["paths"]["storage"] = str(self.path("paths.storage"))

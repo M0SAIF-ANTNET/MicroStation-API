@@ -49,6 +49,9 @@ UNREADABLE_SUFFIXES = {
     ".zip": "archives are not expanded; unzip it into an approved root first.",
 }
 
+# One reserved name: a bundled demo's expectation file is metadata, not input.
+SKIP_FILES = frozenset({"expected.json"})
+
 SKIP_DIRS = frozenset({
     ".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", "env",
     "dist", "build", ".idea", ".vscode", ".mypy_cache", ".pytest_cache", ".cache",
@@ -65,9 +68,10 @@ class IntakeError(ValueError):
 class Root:
     label: str
     path: Path
+    content: str = "company"
 
     def to_dict(self) -> dict:
-        return {"label": self.label, "path": str(self.path)}
+        return {"label": self.label, "path": str(self.path), "content": self.content}
 
 
 @dataclass(frozen=True)
@@ -124,10 +128,12 @@ class ApprovedRoots:
     def __init__(self, roots: Iterable[Root | str | Mapping[str, Any]]) -> None:
         resolved: list[Root] = []
         for index, raw in enumerate(roots):
+            content = "company"
             if isinstance(raw, Root):
-                label, candidate = raw.label, Path(raw.path)
+                label, candidate, content = raw.label, Path(raw.path), raw.content or "company"
             elif isinstance(raw, Mapping):
                 label, candidate = str(raw.get("label") or ""), Path(str(raw.get("path") or ""))
+                content = str(raw.get("content") or "company").strip().lower()
             else:
                 label, candidate = "", Path(str(raw))
             if not str(candidate).strip():
@@ -143,7 +149,7 @@ class ApprovedRoots:
                 raise IntakeError(f"approved root {real} is not a folder")
             if _is_filesystem_root(real):
                 raise IntakeError(f"refusing to use {real} as an approved root; pick the project folder instead")
-            resolved.append(Root(label=_label(label, f"root{index + 1}"), path=real))
+            resolved.append(Root(label=_label(label, f"root{index + 1}"), path=real, content=content))
         if not resolved:
             raise IntakeError("no approved root was given; intake reads nothing without one")
         self.roots: tuple[Root, ...] = tuple(resolved)
@@ -205,7 +211,7 @@ def scan(roots: ApprovedRoots, *, limits: Mapping[str, Any] | None = None) -> Sc
                 if entry.is_symlink():
                     skipped["symlink"] += 1
                     continue
-                if entry.name.startswith(".") or entry.name in SKIP_DIRS:
+                if entry.name.startswith(".") or entry.name in SKIP_DIRS or entry.name in SKIP_FILES:
                     skipped["denied"] += 1
                     continue
                 if entry.is_dir(follow_symlinks=False):

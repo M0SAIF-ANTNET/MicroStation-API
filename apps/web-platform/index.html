@@ -1,199 +1,179 @@
 <!doctype html>
 <html lang="ar" dir="rtl">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>cadai - من كلامك لملف رسم</title>
-  <link rel="stylesheet" href="styles.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cadai — مساحة الرسم</title>
+<link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <header>
-    <h1>cadai</h1>
-    <p class="sub">اكتب المطلوب بالعربي أو الإنجليزي، والبرنامج يرسمه في MicroStation V8i ويرجّع ملف DGN.</p>
-    <p id="offline-badge" class="badge">جارٍ فحص وضع الشبكة...</p>
-  </header>
+<header class="bar">
+  <div class="brand"><span class="mark"></span><span>cadai</span><span class="ver" id="version"></span></div>
+  <div class="bar-pills">
+    <span class="pill" id="pill-network">…</span>
+    <span class="pill" id="pill-provider">…</span>
+    <span class="pill" id="pill-mode">…</span>
+  </div>
+  <button class="ghost" id="open-settings" type="button">الإعدادات</button>
+</header>
 
-  <main>
-    <section class="panel">
-      <h2>طلب جديد</h2>
+<main class="shell">
+  <nav class="rail" aria-label="المشاريع والأقسام">
+    <div class="rail-block">
+      <div class="rail-head">أمثلة جاهزة</div>
+      <div id="demo-list" class="list"></div>
+    </div>
+    <div class="rail-block">
+      <div class="rail-head">أقسام المشروع</div>
+      <div id="sections" class="list sections"></div>
+    </div>
+    <div class="rail-block">
+      <div class="rail-head">آخر الوظائف</div>
+      <div id="jobs" class="list jobs"></div>
+    </div>
+  </nav>
+
+  <section class="stage">
+    <div class="toolbar">
+      <div class="tool-group">
+        <button class="tool" id="btn-zoom-out" type="button" title="تصغير">−</button>
+        <span class="zoom" id="zoom">100%</span>
+        <button class="tool" id="btn-zoom-in" type="button" title="تكبير">+</button>
+        <button class="tool" id="btn-fit" type="button" title="ملاءمة الشاشة">ملاءمة</button>
+        <button class="tool" id="btn-sheet" type="button" title="اعرض اللوحة كاملة">اللوحة كاملة</button>
+      </div>
+      <div class="stage-title" id="stage-title">لا يوجد رسم بعد</div>
+      <span class="tag-preview">معاينة للقراءة فقط</span>
+    </div>
+    <div class="canvas-wrap" id="canvas-wrap">
+      <div class="canvas-inner" id="canvas-inner"></div>
+      <div class="empty" id="canvas-empty">
+        <p>اختر مثالًا من اليمين، أو اكتب طلبًا في لوحة «رسم».</p>
+        <p class="muted">كل شيء يعمل على هذا الجهاز. لا سحابة.</p>
+      </div>
+    </div>
+    <div class="statusbar">
+      <span id="st-job">—</span><span id="st-state"></span><span id="st-stage"></span>
+      <span id="st-units"></span><span id="st-ops"></span><span class="grow"></span>
+      <span id="st-queue"></span>
+    </div>
+  </section>
+
+  <aside class="inspector" aria-label="لوحة التحكم">
+    <div class="tabs" role="tablist">
+      <button class="tab on" data-tab="draw" type="button">رسم</button>
+      <button class="tab" data-tab="section" type="button">القسم</button>
+      <button class="tab" data-tab="log" type="button">السجل</button>
+    </div>
+
+    <div class="pane" id="pane-draw">
       <label for="prompt">الطلب</label>
       <textarea id="prompt" rows="4" placeholder="مثال: مستطيل 100x60 مم في (0,0) ونص &quot;COVER&quot; عند (5,70)"></textarea>
-
-      <div class="row">
-        <div>
-          <label for="units">الوحدات</label>
-          <select id="units">
-            <option value="mm" selected>mm</option>
-            <option value="cm">cm</option>
-            <option value="m">m</option>
-            <option value="in">in</option>
-            <option value="ft">ft</option>
-            <option value="unitless">unitless</option>
-          </select>
-        </div>
-        <div>
-          <label for="backend">برنامج الرسم</label>
-          <select id="backend">
-            <option value="svg">معاينة SVG</option>
-            <option value="dxf">DXF</option>
-            <option value="microstation_v8i">MicroStation V8i</option>
-          </select>
-        </div>
-        <div>
-          <label for="planner">المخطّط</label>
-          <select id="planner">
-            <option value="rule_based">بدون موديل (قواعد ثابتة)</option>
-            <option value="ollama">موديل محلي على هذا الجهاز</option>
-          </select>
-        </div>
-        <div>
-          <label for="model">اسم الموديل المحلي</label>
-          <input id="model" placeholder="مثال: qwen2.5-coder:7b">
-        </div>
+      <div class="grid3">
+        <div><label for="units">الوحدات</label>
+          <select id="units"><option value="mm" selected>mm</option><option value="cm">cm</option><option value="m">m</option>
+            <option value="in">in</option><option value="ft">ft</option><option value="unitless">unitless</option></select></div>
+        <div><label for="backend">برنامج الرسم</label>
+          <select id="backend"><option value="svg">معاينة SVG</option><option value="dxf">DXF</option>
+            <option value="microstation_v8i">MicroStation V8i</option></select></div>
+        <div><label for="planner">المخطّط</label>
+          <select id="planner"><option value="rule_based">بدون موديل</option><option value="ollama">موديل محلي</option></select></div>
       </div>
-
-      <div class="row">
-        <button id="submit">ارسم</button>
-        <button id="dry" class="secondary">معاينة فقط</button>
+      <div class="row2">
+        <div><label for="model">اسم الموديل المحلي</label><input id="model" dir="ltr" placeholder="qwen2.5-coder:7b"></div>
+        <div class="align-end"><button class="secondary" id="model-check" type="button">افحص الموديل</button></div>
       </div>
-      <p id="status" class="status"></p>
-      <pre id="status-detail" hidden></pre>
-    </section>
+      <div class="actions">
+        <button id="submit" type="button">ارسم</button>
+        <button id="dry" class="secondary" type="button">معاينة فقط</button>
+      </div>
+      <p class="status" id="status"></p>
+      <div class="meta" id="model-report"></div>
 
-    <section class="panel" id="result-panel" hidden>
-      <h2>النتيجة</h2>
-      <div id="result-meta" class="meta"></div>
-      <div id="preview" class="preview"></div>
-      <p><a id="artifact-link" href="#" hidden>تنزيل الملف</a></p>
-      <details>
-        <summary>سجل الخطوات</summary>
-        <pre id="log"></pre>
+      <details class="fold">
+        <summary>مشروع من فولدر معتمد</summary>
+        <div class="meta" id="roots"></div>
+        <label for="project-path">مسار فولدر داخل فولدر معتمد</label>
+        <input id="project-path" dir="ltr" placeholder="/home/user/projects/pump-room">
+        <div class="actions">
+          <button class="secondary" id="read-folder" type="button">اقرأ الفولدر</button>
+          <button class="secondary" id="run-project" type="button" disabled>شغّل المشروع</button>
+        </div>
+        <label class="check"><input id="project-dry" type="checkbox" checked> معاينة فقط (من غير ملف)</label>
+        <p class="status" id="project-status"></p>
+        <div class="meta" id="intake-meta"></div>
       </details>
-      <details>
-        <summary>الرسمة (JSON)</summary>
-        <pre id="spec"></pre>
-      </details>
-    </section>
+    </div>
 
-    <section class="panel">
-      <h2>فحص الموديل المحلي</h2>
-      <p class="sub">لو ظهر خطأ 400، هنا يظهر رد Ollama الأصلي بدل الرسالة العامة. لا شيء يخرج من هذا الجهاز.</p>
-      <div class="row">
-        <div>
-          <label for="model-probe">اسم الموديل</label>
-          <input id="model-probe" placeholder="مثال: qwen2.5-coder:7b">
-        </div>
-        <div class="shrink">
-          <button id="model-check" class="secondary">افحص الموديل</button>
-        </div>
+    <div class="pane" id="pane-section" hidden>
+      <div id="section-empty" class="muted">اختر قسمًا من قائمة الأقسام.</div>
+      <div id="section-detail" hidden>
+        <h3 id="sec-title"></h3>
+        <div class="meta" id="sec-meta"></div>
+        <div id="sec-online" class="online"></div>
       </div>
-      <p id="model-status" class="status"></p>
-      <div id="model-report" class="meta"></div>
-      <details>
-        <summary>الرد الأصلي</summary>
-        <pre id="model-raw" hidden></pre>
-      </details>
-    </section>
+    </div>
 
-    <section class="panel">
-      <h2>فولدر مشروع</h2>
-      <p class="sub">الفولدر يُقرأ فقط، وبعد اعتماده في الإعدادات. القراءة تطلع المتطلبات، تقسّم المشروع لأقسام، وتسجّل مصدر كل رقم.</p>
-      <div id="roots" class="meta"></div>
-      <div class="row">
-        <div>
-          <label for="project-path">مسار فولدر داخل فولدر معتمد</label>
-          <input id="project-path" dir="ltr" placeholder="/home/user/projects/pump-room">
-        </div>
-        <div class="shrink">
-          <button id="read-folder" class="secondary">اقرأ الفولدر</button>
-        </div>
-      </div>
-      <p id="project-status" class="status"></p>
-      <div id="intake-meta" class="meta"></div>
-      <div id="intake-sections" class="meta"></div>
-      <pre id="intake-raw" hidden></pre>
+    <div class="pane" id="pane-log" hidden>
+      <pre id="log" class="log"></pre>
+    </div>
+  </aside>
+</main>
 
-      <div class="row">
-        <div>
-          <label for="project-planner">مخطّط الأقسام</label>
-          <select id="project-planner">
-            <option value="rule_based">بدون موديل (قواعد ثابتة)</option>
-            <option value="ollama">موديل محلي</option>
-          </select>
-        </div>
-        <div>
-          <label for="project-model">اسم الموديل لهذا المشروع</label>
-          <input id="project-model" placeholder="qwen2.5-coder:7b">
-        </div>
-        <div class="shrink">
-          <label for="project-dry">معاينة فقط</label>
-          <input id="project-dry" type="checkbox" checked>
-        </div>
-        <div class="shrink">
-          <button id="run-project" disabled>شغّل المشروع</button>
-        </div>
-      </div>
-      <p id="project-run-status" class="status"></p>
-      <div id="project-meta" class="meta"></div>
-      <div id="project-sections" class="meta"></div>
-      <pre id="project-run-raw" hidden></pre>
-      <div id="project-preview" class="preview"></div>
-      <details>
-        <summary>معاينة كل قسم على حدة</summary>
-        <div id="project-parts" class="parts"></div>
-      </details>
-    </section>
+<dialog id="settings">
+  <form method="dialog" class="dialog-head"><h2>الإعدادات</h2><button class="ghost" value="close" type="submit">إغلاق</button></form>
+  <div class="tabs small" role="tablist">
+    <button class="tab on" data-pane="provider" type="button">المزوّد</button>
+    <button class="tab" data-pane="storage" type="button">أرشيف الشركة</button>
+    <button class="tab" data-pane="references" type="button">المراجع</button>
+  </div>
 
-    <section class="panel">
-      <h2>مراجعة الطلبات الأونلاين (قراءة فقط)</h2>
-      <p class="sub">الملفات دي بتتكتب لما تشغّل مشروع من سطر الأوامر بـ<code dir="ltr">--online-sections</code>. الصفحة بتعرض الطلب نفسه، النص اللي كان هيتصدّر، وبتقول أمر الموافقة. الصفحة مش بتوافق ومش بتبعت أي حاجة لأي مزوّد.</p>
-      <div class="row">
-        <div class="shrink">
-          <button id="drafts-refresh" class="secondary">حدّث القائمة</button>
-        </div>
-      </div>
-      <div id="drafts" class="meta"></div>
-      <div id="draft-detail">
-        <div id="draft-meta" class="meta"></div>
-        <pre id="draft-body" hidden></pre>
-      </div>
-    </section>
+  <div class="pane" id="pane-provider">
+    <p class="muted">المفتاح يتخزّن في ذاكرة هذا التشغيل فقط، ومش بيتكتب على القرص ولا في أي لوج. وضع الشركة يرفض أي إرسال حتى لو المفتاح موجود.</p>
+    <div class="row2">
+      <div><label for="provider-select">المزوّد</label><select id="provider-select"></select></div>
+      <div><label for="provider-model">الموديل</label><input id="provider-model" dir="ltr" placeholder="gpt-4.1-mini"></div>
+    </div>
+    <label for="provider-key">المفتاح</label>
+    <input id="provider-key" type="password" dir="ltr" autocomplete="off" spellcheck="false" placeholder="sk-…">
+    <div class="actions">
+      <button id="provider-save" type="button">احفظ في الذاكرة</button>
+      <button id="provider-clear" class="secondary" type="button">امسح المفتاح</button>
+    </div>
+    <p class="status" id="provider-status"></p>
+    <div class="meta" id="provider-state"></div>
+  </div>
 
-    <section class="panel">
-      <h2>بحث في المشاريع القديمة</h2>
-      <div class="row">
-        <input id="knowledge-query" placeholder="مثال: غرفة طلمبات">
-        <button id="knowledge-search" class="secondary">ابحث</button>
-      </div>
-      <div id="knowledge-results" class="meta"></div>
-    </section>
+  <div class="pane" id="pane-storage" hidden>
+    <p class="muted">بحث المشاريع القديمة بيقرأ مكان واحد للشركة، قراءة فقط. المكان بيتظبط في <code dir="ltr">retrieval.company.path</code> جوه الإعدادات المحلية.</p>
+    <div class="meta" id="history-state"></div>
+    <div class="actions"><button id="history-refresh" class="secondary" type="button">حدّث الفهرس</button></div>
+    <p class="status" id="history-status"></p>
+    <label for="history-query">بحث في الأرشيف</label>
+    <div class="row2"><input id="history-query" placeholder="مثال: غرفة طلمبات"><button id="history-search" class="secondary" type="button">ابحث</button></div>
+    <div class="meta" id="history-results"></div>
+  </div>
 
-    <section class="panel">
-      <h2>مصادر التعلّم</h2>
-      <p class="sub">قائمة مراجع مفتوحة المصدر مقروءة مسبقًا. المصدر لا يُحمَّل هنا؛ اختر منه ليبقى مرجعًا للتقاليد في المشروع.</p>
-      <div class="row">
-        <div>
-          <label for="learning-query">بحث</label>
-          <input id="learning-query" placeholder="مثال: dxf layers">
-        </div>
-        <div class="shrink">
-          <button id="learning-search" class="secondary">ابحث في المصادر</button>
-        </div>
-      </div>
-      <div id="learning-tags" class="chips"></div>
-      <div id="learning-results" class="meta"></div>
-      <div id="learning-chosen" class="meta"></div>
-    </section>
+  <div class="pane" id="pane-references" hidden>
+    <p class="muted">ملفات محلية أو روابط محفوظة كمرجع للمشروع. الروابط بتتخزن كبيانات ومبتتحمّلش. ملفات الشركة بتتقرأ محليًا بس.</p>
+    <div class="actions">
+      <label class="file-btn">أضف ملفات<input id="ref-files" type="file" multiple accept=".md,.txt,.json,.csv,.svg,.dxf,.yml,.yaml,.ini,.toml,.xml,.html"></label>
+      <button id="ref-upload" class="secondary" type="button" disabled>ارفع المختار</button>
+    </div>
+    <div class="row2"><input id="ref-path" dir="ltr" placeholder="مسار ملف داخل فولدر معتمد"><button id="ref-add-path" class="secondary" type="button">أضف من مسار</button></div>
+    <div class="row2"><input id="ref-url" dir="ltr" placeholder="https://…"><input id="ref-title" placeholder="اسم المرجع"><button id="ref-add-link" class="secondary" type="button">احفظ الرابط</button></div>
+    <div class="actions" id="ref-fetch-row" hidden>
+      <select id="ref-fetch-url"></select><button id="ref-fetch-prepare" class="secondary" type="button">جهّز الاستيراد</button>
+      <button id="ref-fetch-run" class="secondary" type="button" disabled>أوافق واستورد</button>
+    </div>
+    <p class="status" id="ref-status"></p>
+    <div class="meta" id="ref-list"></div>
+    <div class="meta" id="ref-limits"></div>
+    <div class="rail-head">مراجع المشروع المختارة</div>
+    <div class="meta" id="ref-chosen"></div>
+  </div>
+</dialog>
 
-    <section class="panel">
-      <h2>آخر الوظائف</h2>
-      <div id="jobs" class="meta"></div>
-    </section>
-  </main>
-
-  <footer>
-    <p>كل شيء يعمل على هذا الجهاز: لا سحابة، ولا إرسال لأي خدمة خارجية. ملفات الوظائف في مجلد <code>jobs/</code> واللوجز في <code>logs/</code>. المسار الأونلاين غير متاح من هنا: يحتاج موافقة على الطلب نفسه من سطر الأوامر.</p>
-  </footer>
-  <script src="app.js"></script>
+<script src="app.js"></script>
 </body>
 </html>

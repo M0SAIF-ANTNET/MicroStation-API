@@ -8,7 +8,9 @@
     "symbols": [
       "drawing-engine/symbols/library/basic.json"
     ],
-    "web": "apps/web-platform"
+    "web": "apps/web-platform",
+    "library": "data/library",
+    "archive_state": "data/company-archive.json"
   },
   "network": {
     "allow_outbound": false,
@@ -38,7 +40,8 @@
   },
   "api": {
     "host": "127.0.0.1",
-    "port": 8765
+    "port": 8765,
+    "max_workers": 4
   },
   "intake": {
     "roots": [
@@ -75,5 +78,15 @@
     "allowed_hosts": [],
     "max_payload_bytes": 32768,
     "timeout": 60
+  },
+  "retrieval": {
+    "company": {
+      "label": "company archive",
+      "path": "",
+      "max_files": 200,
+      "max_file_bytes": 1048576,
+      "max_total_bytes": 8388608,
+      "max_depth": 4
+    }
   }
 }

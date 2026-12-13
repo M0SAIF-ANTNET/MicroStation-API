@@ -1,0 +1,36 @@
+{
+  "name": "02-arcs-and-semicircles",
+  "title": "Collar and lever (curves)",
+  "content": "public",
+  "units": "mm",
+  "description": "A closed half circle and an arc, then a slotted lever. Curves are real arcs, not full circles.",
+  "validates": "local success on SVG/DXF, and a clean engine limit on MicroStation V8i",
+  "runs": [
+    {
+      "backend": "svg",
+      "state": "succeeded",
+      "sections": {
+        "sec-01-half-collar": "planned",
+        "sec-02-slotted-lever": "planned"
+      },
+      "note": "arcs and a closed half circle drawn locally"
+    },
+    {
+      "backend": "microstation_v8i",
+      "state": "failed",
+      "sections": {
+        "sec-01-half-collar": "unsupported",
+        "sec-02-slotted-lever": "unsupported"
+      },
+      "routing": {
+        "sec-01-half-collar": "engine_unsupported",
+        "sec-02-slotted-lever": "engine_unsupported"
+      },
+      "actions": {
+        "sec-01-half-collar": "stop",
+        "sec-02-slotted-lever": "stop"
+      },
+      "note": "an engine limit: nothing is offered to a provider"
+    }
+  ]
+}

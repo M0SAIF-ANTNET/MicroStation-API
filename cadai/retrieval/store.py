@@ -153,7 +153,8 @@ class LocalProjectStore:
         except json.JSONDecodeError:
             spec = {}
         return {"id": row["id"], "title": row["title"], "prompt": row["prompt"], "spec": spec,
-                "tags": (row["tags"] or "").split(), "created_at": row["created_at"], "outcome": row["outcome"]}
+                "tags": (row["tags"] or "").split(), "created_at": row["created_at"], "outcome": row["outcome"],
+                "source": row["source"]}
 
     def get(self, project_id: str) -> dict | None:
         row = self._db.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()

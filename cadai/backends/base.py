@@ -19,6 +19,15 @@ class BackendError(RuntimeError):
     """A backend could not produce a drawing. The message is shown to engineers."""
 
 
+class CapabilityError(BackendError):
+    """The plan needs a primitive this backend cannot draw.
+
+    This is an engine limit, not a planning limit. The section is reported
+    unsupported with this reason and is never offered to an online provider to
+    work around: a different model cannot make V8i draw an arc.
+    """
+
+
 @dataclass
 class Artifact:
     path: Path

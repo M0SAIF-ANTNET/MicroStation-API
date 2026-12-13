@@ -25,7 +25,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from .. import netguard
 from ..specification import SCHEMA_PROFILES, schema, schema_patterns
-from .base import PlanRequest, PlannerError, PlannerResult, system_prompt
+from .base import (PlanRequest, PlannerError, PlannerInvalidReply, PlannerRefused, PlannerResult,
+                   PlannerUnavailable, system_prompt)
 
 NAME = "ollama"
 MODEL_RE = re.compile(r"[A-Za-z0-9._:\-/]{1,120}\Z")
@@ -123,18 +124,18 @@ class OllamaPlanner:
 
     def _result(self, body: bytes, model_tag: str, profile: str, attempts: list[str]) -> PlannerResult:
         if len(body) > MAX_RESPONSE:
-            raise PlannerError("the local model reply was too large")
+            raise PlannerInvalidReply("the local model reply was too large")
         try:
             reply: Any = json.loads(body)
             content = reply["message"]["content"]
         except (json.JSONDecodeError, KeyError, TypeError) as exc:
-            raise PlannerError("the local model returned an unexpected reply") from exc
+            raise PlannerInvalidReply("the local model returned an unexpected reply") from exc
         if not isinstance(content, str):
-            raise PlannerError("the local model returned non-text content")
+            raise PlannerInvalidReply("the local model returned non-text content")
         try:
             raw = json.loads(content)
         except json.JSONDecodeError as exc:
-            raise PlannerError(f"the local model did not return JSON: {exc.msg}") from exc
+            raise PlannerInvalidReply(f"the local model did not return JSON: {exc.msg}") from exc
         notes = [f"model {model_tag} on {self.host}", f"schema profile {profile}"]
         if attempts:
             notes.append("the full schema was refused (" + attempts[0] + "); the plain schema was accepted")
@@ -229,7 +230,7 @@ class OllamaPlanner:
                 return self._result(body, model_tag, profile, attempts)
             attempts.append(f"{profile} schema: {failure}")
             if kind == "network":
-                raise PlannerError(self._unreachable(failure))
+                raise PlannerUnavailable(self._unreachable(failure))
             if kind != "http" or not failure.startswith("HTTP 400"):
-                raise PlannerError(self._refused(attempts))
-        raise PlannerError(self._refused(attempts))
+                raise PlannerRefused(self._refused(attempts))
+        raise PlannerRefused(self._refused(attempts))

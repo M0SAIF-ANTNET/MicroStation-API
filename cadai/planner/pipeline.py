@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
-from ..backends.base import ALL_KINDS
+from ..backends.base import ALL_KINDS, CapabilityError
 from ..geometry import compile_spec
 from ..knowledge import RuleReport, apply_rules
 from ..specification import Spec, SpecError
@@ -67,7 +67,8 @@ class PlannerPipeline:
             return []
 
     def plan(self, prompt: str, *, units: str = "unitless", sheet: Mapping[str, Any] | None = None,
-             capabilities: Sequence[str] | None = None, job_id: str | None = None, **planner_kwargs: Any) -> JobPlan:
+             capabilities: Sequence[str] | None = None, job_id: str | None = None,
+             reference_notes: Sequence[str] = (), **planner_kwargs: Any) -> JobPlan:
         context = self._context(prompt)
         request = PlanRequest(
             prompt=prompt,
@@ -77,6 +78,7 @@ class PlannerPipeline:
             context=tuple(context),
             rules=self.rules,
             max_operations=int(self.rules.get("max_operations", 500)),
+            reference_notes=tuple(reference_notes),
         )
         self._log("plan", f"planning with {self.planner.name}", job_id=job_id, context=len(context))
         notes: list[str] = []
@@ -106,7 +108,7 @@ class PlannerPipeline:
                 primitives = compile_spec(adjusted, library=self.library)
                 missing = {prim["kind"] for prim in primitives} - set(request.capabilities)
                 if missing:
-                    raise SpecError(
+                    raise CapabilityError(
                         f"the chosen backend cannot draw: {', '.join(sorted(missing))}. "
                         f"Supported: {', '.join(sorted(request.capabilities))}."
                     )

@@ -14,11 +14,40 @@ from __future__ import annotations
 from typing import Any, Mapping, Sequence
 
 from ..intake.brief import ProjectBrief, SectionDraft
+from ..geometry import compile_spec
 from ..knowledge import apply_rules
-from ..planner.base import Planner, PlannerError
+from ..backends.base import BackendError, CapabilityError
+from ..planner.base import Planner, PlannerError, PlannerRefused, PlannerUnavailable
 from ..planner.pipeline import PlannerPipeline
 from ..specification import Spec, SpecError
 from .section import SectionResult, instruction_prompt, op_budget, rules_prompt, section_sources
+
+
+SHAPE_WORDS = ("rectangle", "rect", "circle", "arc", "polyline", "line", "slot", "boss", "plate",
+               "bracket", "flange", "hole", "holes", "مستطيل", "دايرة", "دائرة", "قوس", "نص", "خط", "لوحة")
+
+
+def _undimensioned(text: str) -> bool:
+    """A section that asks for a shape but states no number at all.
+
+    That is a missing input, not a planning failure: neither a local model nor a
+    provider is allowed to invent the number, so it is never offered online.
+    """
+    lowered = (text or "").lower()
+    if any(char.isdigit() for char in lowered):
+        return False
+    return any(word in lowered for word in SHAPE_WORDS)
+
+
+def _failure_code(exc: BaseException) -> str:
+    """One stable word for why a planner could not draw a section."""
+    if isinstance(exc, CapabilityError):
+        return "engine_unsupported"
+    if isinstance(exc, PlannerUnavailable):
+        return "local_unavailable"
+    if isinstance(exc, PlannerRefused):
+        return "local_refused"
+    return "local_planning_failure"
 
 
 class ProjectOrchestrator:
@@ -26,7 +55,9 @@ class ProjectOrchestrator:
                  library: Mapping[str, Any] | None = None, store: Any = None, log: Any = None,
                  max_attempts: int = 2, retrieval_results: int = 0,
                  capabilities: Sequence[str] = ("line", "circle", "polyline", "text"),
-                 max_ops_per_section: int = 200, job_id: str = "") -> None:
+                 max_ops_per_section: int = 200, job_id: str = "",
+                 precomputed: Mapping[str, dict] | None = None,
+                 reference_notes: Sequence[str] = ()) -> None:
         self.planners = dict(planners)
         self.rules = dict(rules)
         self.library = dict(library or {})
@@ -37,6 +68,8 @@ class ProjectOrchestrator:
         self.capabilities = tuple(capabilities)
         self.max_ops_per_section = int(max_ops_per_section)
         self.job_id = job_id
+        self.precomputed = dict(precomputed or {})
+        self.reference_notes = tuple(reference_notes)
 
     def _event(self, stage: str, message: str, **fields: Any) -> None:
         if self.log is not None:
@@ -47,19 +80,55 @@ class ProjectOrchestrator:
         rules["max_operations"] = op_budget(self.rules, per_section=self.max_ops_per_section)
         return rules
 
+    def _accept_spec(self, result: SectionResult, spec_dict: Mapping[str, Any], *, planner: str,
+                     model: str | None) -> bool:
+        """Validate a spec that did not come from a planner (an approved provider reply)."""
+        try:
+            spec = Spec.from_dict(dict(spec_dict), max_operations=int(self.rules.get("max_operations", 500)))
+            adjusted, report = apply_rules(spec, self.rules)
+            if not report.ok:
+                raise SpecError("; ".join(report.errors))
+            primitives = compile_spec(adjusted, library=self.library)
+            missing = {prim["kind"] for prim in primitives} - set(self.capabilities)
+            if missing:
+                raise CapabilityError(f"the chosen backend cannot draw: {', '.join(sorted(missing))}")
+        except (SpecError, CapabilityError) as exc:
+            result.failure = "engine_unsupported" if isinstance(exc, CapabilityError) else "local_planning_failure"
+            result.error = str(exc)
+            result.notes.append(f"{planner}: {exc}")
+            return False
+        result.status = "planned"
+        result.planner = planner
+        result.model = model
+        result.spec = adjusted.to_dict()
+        result.primitives = primitives
+        result.op_count = adjusted.op_count
+        result.failure = "local_ok"
+        return True
+
     def plan_section(self, brief: ProjectBrief, section: SectionDraft, planner_names: Sequence[str]) -> SectionResult:
         result = SectionResult(id=section.id, title=section.title, requirement_ids=list(section.requirement_ids),
                                sources=section_sources(brief, section))
+        if section.id in self.precomputed:
+            entry = self.precomputed[section.id]
+            if self._accept_spec(result, entry.get("spec") or {}, planner=str(entry.get("planner") or "online"),
+                                 model=entry.get("model")):
+                result.notes.append("drawn from a spec that was already approved for this section")
+                return result
+            result.status = "unsupported"
+            return result
         last_error = ""
         for name in planner_names:
             planner = self.planners.get(name)
             if planner is None:
                 last_error = f"planner {name!r} is not configured"
+                result.failure = "not_configured"
                 result.notes.append(last_error)
                 continue
             approved_text = rules_prompt(brief, section)
             if not approved_text.strip():
                 last_error = "this section has no approved text to draw from"
+                result.failure = "missing_input"
                 result.notes.append(last_error)
                 continue
             prompt = approved_text if name == "rule_based" else instruction_prompt(brief, section)
@@ -67,10 +136,14 @@ class ProjectOrchestrator:
                                        max_attempts=self.max_attempts, retrieval_results=self.retrieval_results,
                                        log=self.log, library=self.library)
             try:
-                plan = pipeline.plan(prompt, units=brief.units, capabilities=self.capabilities, job_id=self.job_id)
-            except (PlannerError, SpecError) as exc:
+                plan = pipeline.plan(prompt, units=brief.units, capabilities=self.capabilities, job_id=self.job_id,
+                                     reference_notes=self.reference_notes)
+            except (PlannerError, SpecError, BackendError) as exc:
                 last_error = str(exc)
                 result.attempts += 1
+                result.failure = _failure_code(exc)
+                if result.failure == "local_planning_failure" and _undimensioned(rules_prompt(brief, section)):
+                    result.failure = "missing_input"
                 result.notes.append(f"{name}: {last_error}")
                 self._event("section", f"{section.id}: {name} could not draw this section: {last_error}",
                             section=section.id, planner=name, level="warning")
@@ -85,6 +158,7 @@ class ProjectOrchestrator:
                                     if note.startswith("skipped line: ")]
             result.attempts += plan.attempts
             result.op_count = plan.spec.op_count
+            result.failure = "local_ok"
             self._event("section", f"{section.id}: drawn by {plan.planner}", section=section.id,
                         operations=plan.spec.kinds())
             return result

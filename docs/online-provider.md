@@ -1,5 +1,11 @@
 # Optional online provider: public or synthetic content only
 
+> **0.5.0:** the dashboard can hold a provider key in the server process's memory
+> and drive the review-and-send flow from a section, with no command line. The
+> gates below are unchanged; the key is still never written anywhere. See
+> `docs/dashboard.md`. The command-line path still works and is still the way to
+> approve a payload on a machine where nobody signs into the page.
+
 Company mode is offline. That is not a setting, it is the design: `netguard` refuses every
 non-loopback connection, the local model adapter refuses cloud tags, and the storage layer refuses
 remote URLs.
@@ -84,7 +90,9 @@ the section's provenance line, or the API key.
 | Approval records (create, approve, digest check) | implemented and tested offline |
 | Provider client with no proxy, no redirects, response cap, fail-closed | implemented; transport is real `urllib` |
 | Public source fetcher with the same gates | implemented; transport is real `urllib` |
-| A live call to a real provider | **not made in this build** — no key, no account, and no company data may be sent |
+| A live call to a real provider | **not made in this build** — no key, no account, and no company data may be sent. The dashboard path is exercised with an injected stub transport (`demo/run_dashboard_demo.py`) |
+| Dashboard key entry (memory only) | implemented and tested; never persisted |
+| One approval, one send | implemented and tested; a second send needs a new prepare and approval |
 | Provider reply quality | unknown: the reply is validated against the same spec/rules as any other planner |
 
 The tests use an injected transport to prove the gate: no approval means no call, a wrong digest means

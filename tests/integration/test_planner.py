@@ -61,9 +61,10 @@ class PipelineTests(unittest.TestCase):
         with self.assertRaises(PlannerError):
             PlannerPipeline(planner, rules=DEFAULT_RULES, max_attempts=1).plan("rectangle", units="mm")
 
-    def test_capabilities_are_enforced(self):
+    def test_capabilities_are_enforced_as_an_engine_limit(self):
+        from cadai.backends.base import CapabilityError
         planner = ScriptedPlanner([{"operations": [{"op": "circle", "cx": 0, "cy": 0, "radius": 5}]}])
-        with self.assertRaises(PlannerError):
+        with self.assertRaises(CapabilityError):
             PlannerPipeline(planner, rules=DEFAULT_RULES, max_attempts=1).plan(
                 "circle", units="mm", capabilities=("line",))
 

@@ -1,0 +1,19 @@
+{
+  "name": "06-arabic-drawing",
+  "title": "Arabic request (RTL)",
+  "content": "public",
+  "units": "mm",
+  "description": "Arabic requirements with Arabic text on the drawing, read right to left.",
+  "validates": "local success with Arabic text and Arabic section titles",
+  "runs": [
+    {
+      "backend": "svg",
+      "state": "succeeded",
+      "sections": {
+        "sec-01-لوحة-القاعدة": "planned",
+        "sec-02-تفاصيل-الغطاء": "planned"
+      },
+      "note": "Arabic sections planned locally"
+    }
+  ]
+}

@@ -20,7 +20,7 @@ def _now() -> str:
 
 
 def create_request(payload: Any, path: str | Path, *, kind: str = "online_section",
-                   note: str = "") -> dict:
+                   note: str = "", extra: Mapping[str, Any] | None = None) -> dict:
     """Write the review file for one payload. Status starts at ``pending``."""
     record = {
         "kind": kind,
@@ -43,6 +43,8 @@ def create_request(payload: Any, path: str | Path, *, kind: str = "online_sectio
         ),
         "body": payload.body.decode("utf-8", "replace"),
     }
+    if extra:
+        record.update({key: value for key, value in extra.items() if key not in record})
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.with_suffix(target.suffix + ".tmp")

@@ -157,8 +157,18 @@ class JobManager:
         return path if path.is_file() else None
 
     # -- writing -------------------------------------------------------
-    def submit(self, raw: "JobRequest | Mapping[str, Any]") -> dict:
-        request = JobRequest.coerce(raw)
+    def resource_for(self, request: "JobRequest") -> str:
+        """Which scarce thing this job needs: the V8i app, the local model, or nothing."""
+        backend = (request.backend or self.config.get("backend.default", "svg")).strip().lower()
+        planner = (request.planner or self.config.get("planner.default", "rule_based")).strip().lower()
+        if backend in ("microstation_v8i", "v8i", "microstation", "microstation-v8i"):
+            return "v8i"
+        if planner == "ollama":
+            return "ollama"
+        return "local"
+
+    def create(self, request: "JobRequest") -> tuple[str, Path, dict]:
+        """Make the job folder and a queued status, without running anything."""
         with self._lock:
             job_id = self._new_job_id()
         job_dir = self.jobs_root / job_id
@@ -168,8 +178,11 @@ class JobManager:
         planner_name = (request.planner or self.config.get("planner.default", "rule_based")).strip().lower()
         status: dict[str, Any] = {
             "job_id": job_id,
-            "state": "running",
-            "stage": "created",
+            "state": "queued",
+            "stage": "queued",
+            "queue": {"resource": self.resource_for(request), "state": "queued", "queued_at": started},
+            "backend": backend_name,
+            "planner": planner_name,
             "backend": backend_name,
             "planner": planner_name,
             "model": request.model or None,
@@ -190,6 +203,38 @@ class JobManager:
         self.log.event("job", "job created", job_id=job_id, backend=backend_name, planner=planner_name,
                        units=request.units, dry_run=request.dry_run)
         self._log_prompt(job_id, request.prompt)
+        return job_id, job_dir, status
+
+    def submit_async(self, raw: "JobRequest | Mapping[str, Any]", pool: Any) -> dict:
+        """Queue the job and return its queued status immediately."""
+        request = JobRequest.coerce(raw)
+        job_id, job_dir, status = self.create(request)
+        pool.submit(job_id, lambda: self.run_job(job_id, job_dir, request, status),
+                    resource=self.resource_for(request),
+                    on_start=lambda: self._mark_running(job_dir, status))
+        # The worker may start at once; the caller still gets the queued snapshot.
+        return dict(status, state="queued", stage="queued", queue=dict(status.get("queue") or {}))
+
+    def _mark_running(self, job_dir: Path, status: dict) -> None:
+        status["state"] = "running"
+        status["stage"] = "created"
+        status.setdefault("queue", {})["state"] = "running"
+        status["queue"]["started_at"] = _now()
+        self._write_status(job_dir, status)
+
+    def submit(self, raw: "JobRequest | Mapping[str, Any]") -> dict:
+        """Run one job to completion on this thread (the command line path)."""
+        request = JobRequest.coerce(raw)
+        job_id, job_dir, status = self.create(request)
+        status["state"] = "running"
+        status["queue"]["state"] = "running"
+        status["queue"]["started_at"] = _now()
+        self._write_status(job_dir, status)
+        return self.run_job(job_id, job_dir, request, status)
+
+    def run_job(self, job_id: str, job_dir: Path, request: "JobRequest", status: dict) -> dict:
+        backend_name = status["backend"]
+        planner_name = status["planner"]
 
         def stage(name: str, detail: str = "", **fields: Any) -> None:
             status["stage"] = name

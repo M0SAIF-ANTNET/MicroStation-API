@@ -1,0 +1,44 @@
+{
+  "name": "05-public-demo-review",
+  "title": "Flange (public demo review)",
+  "content": "public",
+  "units": "mm",
+  "description": "A drawable plate and two prose sections with dimensions the rule-based planner cannot read.",
+  "validates": "public-demo routing: why local failed, exact payload, digest approval, one send (stub), apply",
+  "runs": [
+    {
+      "backend": "svg",
+      "state": "partial",
+      "sections": {
+        "sec-01-base-plate": "planned",
+        "sec-02-flange-detail": "unsupported",
+        "sec-03-gasket-note": "unsupported"
+      },
+      "routing": {
+        "sec-02-flange-detail": "local_planning_failure"
+      },
+      "actions": {
+        "sec-02-flange-detail": "stop",
+        "sec-03-gasket-note": "stop"
+      },
+      "note": "company mode: routing stops at the missing send path"
+    },
+    {
+      "backend": "svg",
+      "online": "public_demo",
+      "state": "partial",
+      "sections": {
+        "sec-01-base-plate": "planned",
+        "sec-02-flange-detail": "unsupported"
+      },
+      "routing": {
+        "sec-02-flange-detail": "local_planning_failure"
+      },
+      "actions": {
+        "sec-02-flange-detail": "offer_online",
+        "sec-03-gasket-note": "offer_online"
+      },
+      "note": "public demo with a configured provider: review and approval, never an automatic send"
+    }
+  ]
+}

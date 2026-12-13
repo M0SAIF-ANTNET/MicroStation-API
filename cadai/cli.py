@@ -10,6 +10,7 @@ from pathlib import Path
 from . import __version__, netguard
 from .backends import build_backend, describe_backends
 from .config import load_config
+from .demo_projects import DemoError, listing as demo_listing, run as demo_run
 from .intake import ApprovedRoots, run_intake
 from .intake.brief import ProjectBrief
 from .jobs import JobManager, JobRequest
@@ -361,6 +362,53 @@ def cmd_selftest(args, config) -> int:
         return 0 if all(item["state"] == "succeeded" for item in results) and blocked else 1
 
 
+def cmd_demo(args, config) -> int:
+    """List or run one of the bundled synthetic projects."""
+    if args.list or not args.project:
+        print(json.dumps({"projects": demo_listing(),
+                          "next": "python3 -m cadai.cli demo --project 01-plate-basic --backend svg"}, indent=2))
+        return 0
+    try:
+        status = demo_run(args.project, config, backend=args.backend or "svg",
+                          planners=[args.planner or "rule_based"], model=args.model or "",
+                          dry_run=args.dry_run, log=RunLog(config.get("paths.logs")))
+    except DemoError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(status, ensure_ascii=False, indent=2))
+    return 0 if status.get("state") in ("succeeded", "partial", "planned") else 1
+
+
+def cmd_provider(args, config) -> int:
+    """Show the provider catalog and whether a send path exists. The key is never set here."""
+    from .online.credentials import ProviderSession
+    from .online.service import OnlineService
+    service = OnlineService(config, session=ProviderSession())
+    state = service.state()
+    if args.catalog:
+        print(json.dumps({"catalog": state["catalog"]}, indent=2))
+        return 0
+    print(json.dumps({"mode": state["mode"], "company_mode": state["company_mode"],
+                      "provider": state["provider"], "send_path": state["send_path"],
+                      "limits": state["limits"], "network": state["network"]},
+                     ensure_ascii=False, indent=2))
+    return 0 if state["send_path"]["available"] else 1
+
+
+def cmd_history(args, config) -> int:
+    """Inspect or refresh the company's read-only history location."""
+    from .history import CompanyArchive
+    archive = CompanyArchive(config, store=open_store(config.get("paths.storage") or "memory://"))
+    if args.refresh:
+        print(json.dumps(archive.refresh(), ensure_ascii=False, indent=2))
+        return 0
+    if args.search:
+        print(json.dumps(archive.search(args.search, limit=args.limit), ensure_ascii=False, indent=2))
+        return 0
+    print(json.dumps({"status": archive.status()}, ensure_ascii=False, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cadai", description="Offline prompt-to-CAD pipeline")
     parser.add_argument("--version", action="version", version=f"cadai {__version__}")
@@ -469,6 +517,26 @@ def build_parser() -> argparse.ArgumentParser:
 
     schema_cmd = sub.add_parser("schema", help="print the drawing spec JSON Schema")
     schema_cmd.set_defaults(func=cmd_schema)
+
+    demo = sub.add_parser("demo", help="list or run a bundled synthetic project")
+    demo.add_argument("--list", action="store_true")
+    demo.add_argument("--project", default="", help="a folder name under demo/projects")
+    demo.add_argument("--backend", default="svg")
+    demo.add_argument("--planner", default="rule_based")
+    demo.add_argument("--model", default="")
+    demo.add_argument("--dry-run", dest="dry_run", action="store_true")
+    demo.set_defaults(func=cmd_demo)
+
+    provider = sub.add_parser("provider", help="show the provider catalog and the send path")
+    provider.add_argument("--catalog", action="store_true", help="print the fixed catalog")
+    provider.set_defaults(func=cmd_provider)
+
+    history = sub.add_parser("history", help="inspect or refresh the company history location")
+    history.add_argument("--status", action="store_true")
+    history.add_argument("--refresh", action="store_true")
+    history.add_argument("--search", default="")
+    history.add_argument("--limit", type=int, default=5)
+    history.set_defaults(func=cmd_history)
 
     doctor = sub.add_parser("doctor", help="check this machine's readiness")
     doctor.set_defaults(func=cmd_doctor)

@@ -11,7 +11,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from .. import netguard
 from ..specification import schema
-from .base import PlanRequest, PlannerError, PlannerResult, system_prompt
+from .base import (PlanRequest, PlannerError, PlannerInvalidReply, PlannerResult, PlannerUnavailable,
+                   system_prompt)
 
 NAME = "openai_compatible"
 MAX_RESPONSE = 256 * 1024
@@ -53,16 +54,16 @@ class OpenAICompatiblePlanner:
             with opener.open(http_request, timeout=self.timeout) as response:
                 body = response.read(MAX_RESPONSE + 1)
         except URLError as exc:
-            raise PlannerError(f"the local model server did not answer ({exc}).") from exc
+            raise PlannerUnavailable(f"the local model server did not answer ({exc}).") from exc
         if len(body) > MAX_RESPONSE:
-            raise PlannerError("the local model reply was too large")
+            raise PlannerInvalidReply("the local model reply was too large")
         try:
             reply = json.loads(body)
             content = reply["choices"][0]["message"]["content"]
         except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
-            raise PlannerError("the local model server returned an unexpected reply") from exc
+            raise PlannerInvalidReply("the local model server returned an unexpected reply") from exc
         try:
             raw = json.loads(content)
         except json.JSONDecodeError as exc:
-            raise PlannerError(f"the local model did not return JSON: {exc.msg}") from exc
+            raise PlannerInvalidReply(f"the local model did not return JSON: {exc.msg}") from exc
         return PlannerResult(raw=raw, planner=NAME, model=model_tag, notes=[f"model {model_tag} at {self.base_url}"])

@@ -31,6 +31,11 @@ def run_intake(roots: ApprovedRoots | list, *, limits: Mapping[str, Any] | None 
     result = scan(approved, limits=limits)
     documents, errors = read_all(approved, result.files, limits=limits)
     brief = build_brief(documents, errors=errors, title=title, max_sections=max_sections)
+    # Carry each source's declared content class into the brief, so a demo root
+    # that is public by construction is not later mistaken for company content.
+    declared = {root.label: (root.content or "company") for root in approved.roots}
+    for source in brief.sources:
+        source.setdefault("content", declared.get(str(source.get("root") or ""), "company"))
     manifest = {
         "version": 1,
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),

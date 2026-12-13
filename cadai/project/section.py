@@ -33,6 +33,8 @@ class SectionResult:
     attempts: int = 0
     op_count: int = 0
     skipped_lines: list[str] = field(default_factory=list)
+    failure: str = ""
+    routing: dict = field(default_factory=dict)
 
     @property
     def planned(self) -> bool:
@@ -43,7 +45,8 @@ class SectionResult:
                 "model": self.model, "spec": self.spec, "notes": list(self.notes), "error": self.error,
                 "requirement_ids": list(self.requirement_ids), "sources": list(self.sources),
                 "attempts": self.attempts, "op_count": self.op_count,
-                "skipped_lines": list(self.skipped_lines)}
+                "skipped_lines": list(self.skipped_lines), "failure": self.failure,
+                "routing": dict(self.routing)}
         if include_primitives:
             data["primitives"] = list(self.primitives)
         return data
@@ -59,7 +62,10 @@ def section_sources(brief: ProjectBrief, section: SectionDraft) -> list[dict]:
         return []
     for source in brief.sources:
         if str(source.get("path")) == section.source:
-            return [{"root": str(source.get("root") or ""), "path": section.source}]
+            entry = {"root": str(source.get("root") or ""), "path": section.source}
+            if source.get("content"):
+                entry["content"] = str(source["content"])
+            return [entry]
     return [{"root": "", "path": section.source}]
 
 

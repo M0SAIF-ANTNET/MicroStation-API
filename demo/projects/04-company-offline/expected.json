@@ -1,0 +1,25 @@
+{
+  "name": "04-company-offline",
+  "title": "Company-style notes (offline)",
+  "content": "company",
+  "units": "mm",
+  "description": "A folder marked company content. One section draws, one is prose the local planner cannot read.",
+  "validates": "the offline boundary: no online offer even when a provider is configured",
+  "runs": [
+    {
+      "backend": "svg",
+      "state": "partial",
+      "sections": {
+        "sec-01-base-plate": "planned",
+        "sec-02-inspection-notes": "unsupported"
+      },
+      "routing": {
+        "sec-02-inspection-notes": "local_planning_failure"
+      },
+      "actions": {
+        "sec-02-inspection-notes": "stop"
+      },
+      "note": "routing blocks it on content, not on capability"
+    }
+  ]
+}

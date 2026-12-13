@@ -1,0 +1,26 @@
+{
+  "name": "03-missing-dimensions",
+  "title": "Cover and bracket (missing dimensions)",
+  "content": "public",
+  "units": "mm",
+  "description": "One section is drawable; the bracket states no dimension at all. The tool refuses to invent one.",
+  "validates": "a constrained case: missing input, and a partial project instead of a guess",
+  "runs": [
+    {
+      "backend": "svg",
+      "state": "partial",
+      "sections": {
+        "sec-01-cover-plate": "planned",
+        "sec-02-bracket": "unsupported"
+      },
+      "routing": {
+        "sec-01-cover-plate": "local_ok",
+        "sec-02-bracket": "missing_input"
+      },
+      "actions": {
+        "sec-02-bracket": "needs_input"
+      },
+      "note": "the missing dimension is reported, not filled in"
+    }
+  ]
+}

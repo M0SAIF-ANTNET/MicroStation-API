@@ -1,0 +1,21 @@
+{
+  "name": "01-plate-basic",
+  "title": "Mounting plate (basic shapes)",
+  "content": "public",
+  "units": "mm",
+  "description": "A plate with four bolt holes and a label. Everything the rule-based planner draws on its own.",
+  "validates": "local success: rectangle, circles, text, composition and an SVG/DXF artifact",
+  "runs": [
+    {
+      "backend": "svg",
+      "state": "succeeded",
+      "sections": {
+        "sec-01-mounting-plate": "planned"
+      },
+      "routing": {
+        "sec-01-mounting-plate": "local_ok"
+      },
+      "note": "one section, drawn locally"
+    }
+  ]
+}

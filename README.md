@@ -114,6 +114,35 @@ python -m cadai.cli online --approval jobs/<job>/online/sec-03-notes.approval.js
 
 See [docs/online-provider.md](docs/online-provider.md) for the contract and for what was not run.
 
+## The dashboard and a user-supplied provider (0.5.0)
+
+`python -m cadai.cli serve` opens a drawing workspace: a rail of projects and
+sections, a canvas with wheel zoom, drag pan, fit and full-sheet view, and an
+inspector for the request and the selected section. Settings (provider, company
+archive, reference library) live in a separate dialog, away from the drawing
+flow.
+
+The provider is chosen from a fixed catalog and the key is typed in the page. It
+is held in the server process's memory only: never in the config, a job folder, a
+log, a response or a payload. A key is not permission: company mode still refuses
+every send, and a public-demo send also needs the host allow-listed, outbound
+networking enabled, public or synthetic content, and one approved payload digest.
+
+A section the local planner cannot draw shows why, and - only when it is public
+and a send path exists - an inline review of the exact bytes, the destination and
+the SHA-256. One approval buys one send. The validated reply can then be folded
+back into the project sheet.
+
+```bash
+python3 -m cadai.cli demo --list
+python3 -m cadai.cli demo --project 01-plate-basic --backend dxf
+python3 demo/run_dashboard_demo.py       # full flow, stub transport, no network
+```
+
+Routing rules (`docs/routing.md`): an engine limit is never a provider job, a
+connection failure is never routed to the cloud, a missing dimension is never
+invented, and company content is refused before a payload exists.
+
 ## Quick start (MicroStation V8i on Windows)
 
 1. Copy `config/cadai.config.example.json` to `config/cadai.config.json` and set `paths.seed`,
