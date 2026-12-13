@@ -1,0 +1,119 @@
+{
+  "version": 1,
+  "verified_at": "2026-12-13",
+  "note": "Reference material only. Nothing here is copied into the pipeline, and no source is downloaded unless the separate online demo is enabled and one exact request is approved.",
+  "sources": [
+    {
+      "id": "ezdxf",
+      "name": "ezdxf",
+      "url": "https://github.com/mozman/ezdxf",
+      "license": "MIT",
+      "kind": "library",
+      "language": "Python",
+      "learn": [
+        "DXF entity and layer semantics, and what changes between R12 and later versions",
+        "how a writer should order header, tables, blocks and entities",
+        "how unknown tags are preserved instead of silently dropped"
+      ],
+      "tags": ["dxf", "writer", "entities", "layers", "python"]
+    },
+    {
+      "id": "librecad",
+      "name": "LibreCAD",
+      "url": "https://github.com/LibreCAD/LibreCAD",
+      "license": "GPL-2.0",
+      "kind": "program",
+      "language": "C++",
+      "learn": [
+        "the primitive set a 2D CAD program actually stores: line, arc, circle, ellipse, spline",
+        "how DXF and DWG import map onto that primitive set",
+        "what a 2D editing workflow expects from layers and selection"
+      ],
+      "tags": ["2d", "dxf", "dwg", "primitives", "desktop"]
+    },
+    {
+      "id": "freecad",
+      "name": "FreeCAD",
+      "url": "https://github.com/FreeCAD/FreeCAD",
+      "license": "LGPL-2.1",
+      "kind": "program",
+      "language": "C++ / Python",
+      "learn": [
+        "parametric modelling: features, dependencies and recompute order",
+        "document object model and how a project is stored",
+        "how workbenches split drawing, constraints and export"
+      ],
+      "tags": ["parametric", "3d", "document-model", "workbench"]
+    },
+    {
+      "id": "openscad",
+      "name": "OpenSCAD",
+      "url": "https://github.com/openscad/openscad",
+      "license": "GPL-2.0 (with a CGAL linking exception)",
+      "kind": "program",
+      "language": "C++",
+      "learn": [
+        "a script-to-geometry pipeline: text in, deterministic solid out",
+        "how unitless numbers become millimetres by convention",
+        "why a reproducible build needs a pinned geometry kernel"
+      ],
+      "tags": ["scripting", "csg", "3d", "deterministic"]
+    },
+    {
+      "id": "cadquery",
+      "name": "CadQuery",
+      "url": "https://github.com/CadQuery/cadquery",
+      "license": "Apache-2.0",
+      "kind": "library",
+      "language": "Python",
+      "learn": [
+        "how a fluent API maps onto kernel operations",
+        "workplanes and selection as the way to place features",
+        "export paths to DXF, STEP and STL"
+      ],
+      "tags": ["parametric", "python", "occt", "export"]
+    },
+    {
+      "id": "occt",
+      "name": "Open CASCADE Technology",
+      "url": "https://github.com/Open-Cascade-SAS/OCCT",
+      "license": "LGPL-2.1",
+      "kind": "library",
+      "language": "C++",
+      "learn": [
+        "B-rep geometry and the shape hierarchy behind most CAD kernels",
+        "tolerance handling and why exact comparison is not the norm in CAD",
+        "the boundary between a kernel and a drawing format"
+      ],
+      "tags": ["kernel", "brep", "geometry", "tolerance"]
+    },
+    {
+      "id": "svg2",
+      "name": "SVG 2 (W3C)",
+      "url": "https://www.w3.org/TR/SVG2/",
+      "license": "W3C document licence",
+      "kind": "standard",
+      "language": "specification",
+      "learn": [
+        "viewBox and user units: how a drawing maps to a page",
+        "stroke width, joins and caps for a readable line drawing",
+        "text placement and rotation semantics used by the preview"
+      ],
+      "tags": ["svg", "preview", "units", "standard"]
+    },
+    {
+      "id": "ezdxf-docs",
+      "name": "ezdxf documentation (DXF internals)",
+      "url": "https://ezdxf.mozman.at/",
+      "license": "MIT",
+      "kind": "documentation",
+      "language": "documentation",
+      "learn": [
+        "the tag structure of a DXF file, section by section",
+        "which entities are safe across R12 viewers",
+        "how text and non-Latin characters behave in older DXF versions"
+      ],
+      "tags": ["dxf", "documentation", "entities", "text"]
+    }
+  ]
+}

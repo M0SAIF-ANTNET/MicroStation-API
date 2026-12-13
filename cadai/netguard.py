@@ -117,5 +117,24 @@ def require_loopback(url: str, *, purpose: str = "endpoint") -> str:
     return host or ""
 
 
+def require_allowed(url: str, *, purpose: str = "endpoint") -> str:
+    """Prove a URL is reachable under the current policy (loopback or allow-listed).
+
+    This is the check the separate online demo uses before it sends anything.
+    It does not enable networking by itself: ``install_guard`` must already have
+    allow_outbound set and the host listed.
+    """
+    parts = urlsplit(url if "://" in url else f"https://{url}")
+    host = parts.hostname
+    if parts.scheme not in ("http", "https"):
+        raise OfflineViolation(f"{purpose} must use http or https, got scheme {parts.scheme!r}.")
+    if not _allowed(host):
+        raise OfflineViolation(
+            f"{purpose} {url!r} is blocked by the network policy. This build stays offline unless an operator "
+            "explicitly allows outbound networking and this host."
+        )
+    return host or ""
+
+
 def check_hosts(hosts: Sequence[str]) -> list[str]:
     return [host for host in hosts if not is_loopback(host)]

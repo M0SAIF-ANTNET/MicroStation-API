@@ -3,7 +3,12 @@
 ## Shape of the system
 
 ```
- engineer (Arabic/English)
+ engineer (Arabic/English)          approved folder (read-only root)
+        |                                    |
+        |                          [intake] scan -> read -> brief (provenance)
+        |                                    |
+        v                                    v
+ [project orchestrator]  one section at a time, planner order, per-section budget
         |
         v
  [planner]  rule_based (no model) | ollama (local) | openai_compatible (local)
@@ -25,10 +30,18 @@
         |                       |
         |                       +--> V8i: draw, save, reopen read-only, compare, then result.dgn
         v
- [job folder + logs]  request, spec, plan.dat, receipts, status.json, events.jsonl
+ [composition]  sections -> panels on one sheet (translation only, never scaling)
+        |
+        v
+ [job folder + logs]  request, spec, plan.dat, receipts, status.json, events.jsonl,
+                      project.json, validation.json, sections/<id>/
         |
         v
  [retrieval index]  successful jobs become context for later requests
+
+ side paths, both off by default:
+   [learning]  curated open-source catalog -> conventions (no dimensions, no code)
+   [online]    public/synthetic demo only, https allow-list, one approved payload digest
 ```
 
 ## Why the layers are separate
@@ -40,6 +53,8 @@
 * **Backends are replaceable.** AutoCAD-class output already exists (`dxf`); MicroStation V8i is
   one backend. Adding another CAD program touches no planner or rule code.
 * **Rules are data, not code.** A lead engineer edits JSON, not Python.
+* **A section is the unit of work.** A complex project is many small, individually validated specs,
+  so a part that cannot be drawn is reported instead of corrupting the whole drawing.
 * **Every stage writes a receipt.** A job either has a verified artifact or a clear failure with
   the folder that explains it. There is no "probably fine" path.
 
@@ -53,6 +68,10 @@
 | `cadai/knowledge.py` | company rules: units, layers, text height (annotation rules), min line, sheet fit |
 | `cadai/planner/` | `rule_based`, `ollama`, `openai_compat`, and the retry pipeline |
 | `cadai/retrieval/` | project store interface, SQLite and shared-folder adapters, indexer |
+| `cadai/intake/` | approved roots, safe reading, traced brief with line-level provenance |
+| `cadai/project/` | section planning, composition onto one sheet, project validation, runner |
+| `cadai/learning/` | curated open-source catalog and the conventions it contributes |
+| `cadai/online/` | opt-in public demo: policy, payload builder, approval records, gated client |
 | `cadai/backends/` | `svg`, `dxf`, `microstation_v8i`, registry |
 | `cadai/jobs.py` | job lifecycle, receipts, status, auto-indexing |
 | `cadai/runlog.py` | append-only JSONL + human log, per job and global |

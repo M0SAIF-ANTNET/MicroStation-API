@@ -1,0 +1,3 @@
+All dimensions in millimetres.
+Plate thickness 6 mm, minimum edge distance 10 mm.
+Layer STRUCTURE must be used for outlines.

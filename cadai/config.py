@@ -39,6 +39,28 @@ DEFAULTS: dict[str, Any] = {
         "default": "svg",
         "microstation_v8i": {"exe": "", "mvba": "", "timeout": 180},
     },
+    "intake": {
+        # Folders an engineer approved for reading. Nothing outside them is read.
+        # A root may carry "content": "public" | "synthetic" | "company" (default company).
+        "roots": [],
+        "limits": {"max_files": 400, "max_file_bytes": 1048576, "max_total_bytes": 8388608, "max_depth": 6},
+    },
+    "project": {
+        "planners": ["rule_based"],
+        "model": "",
+        "max_sections": 8,
+        "max_ops_per_section": 200,
+        "max_ops": 2000,
+    },
+    "online": {
+        # Off by default. Company mode is offline; public_demo is a separate,
+        # approved path for independently sourced public or synthetic material.
+        "mode": "disabled",
+        "provider": {"kind": "openai_compatible", "base_url": "", "model": "", "api_key_env": ""},
+        "allowed_hosts": [],
+        "max_payload_bytes": 32768,
+        "timeout": 60,
+    },
     "logging": {"include_content": False, "max_bytes": 8388608},
     "api": {"host": "127.0.0.1", "port": 8765},
 }

@@ -29,6 +29,15 @@ UNITS = tuple(UNITS_TO_MM)
 LAYER_RE = re.compile(r"[A-Za-z0-9_.\- ]{1,32}\Z")
 SYMBOL_RE = re.compile(r"[A-Za-z0-9_\-]{1,64}\Z")
 
+# Patterns as they are handed to a model in the JSON Schema. Ollama's schema
+# validator rejects a pattern that is not anchored with ^...$, and it rejects
+# the whole request (HTTP 400) before the model ever runs. The wire patterns are
+# therefore explicit anchored equivalents of the two rules above. Validation in
+# this module is unchanged: a model reply is still checked against LAYER_RE and
+# SYMBOL_RE, so an out-of-rule name is refused exactly as before.
+SCHEMA_LAYER_PATTERN = r"^[A-Za-z0-9_.\- ]{1,32}$"
+SCHEMA_SYMBOL_PATTERN = r"^[A-Za-z0-9_\-]{1,64}$"
+
 REQUIRED_FIELDS = {
     "line": ("op", "x1", "y1", "x2", "y2"),
     "rectangle": ("op", "x", "y", "width", "height"),
@@ -290,7 +299,7 @@ def schema() -> dict:
     """JSON Schema for the spec, handed to a model as its structured-output format."""
     number = {"type": "number", "minimum": -MAX_COORD, "maximum": MAX_COORD}
     point = {"type": "array", "items": number, "minItems": 2, "maxItems": 2}
-    layer = {"type": "string", "pattern": LAYER_RE.pattern}
+    layer = {"type": "string", "pattern": SCHEMA_LAYER_PATTERN}
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "cadai drawing spec",
@@ -331,7 +340,7 @@ def schema() -> dict:
                                         "height": {"type": "number", "exclusiveMinimum": 0, "maximum": MAX_COORD},
                                         "rotation": {"type": "number", "minimum": -360, "maximum": 360}, "layer": layer}},
                         {"type": "object", "additionalProperties": False, "required": ["op", "name", "x", "y"],
-                         "properties": {"op": {"const": "symbol"}, "name": {"type": "string", "pattern": SYMBOL_RE.pattern},
+                         "properties": {"op": {"const": "symbol"}, "name": {"type": "string", "pattern": SCHEMA_SYMBOL_PATTERN},
                                         "x": number, "y": number,
                                         "scale": {"type": "number", "exclusiveMinimum": 0, "maximum": 1000},
                                         "rotation": {"type": "number", "minimum": -360, "maximum": 360}, "layer": layer}},
@@ -340,3 +349,26 @@ def schema() -> dict:
             },
         },
     }
+
+
+def schema_patterns(node: Any | None = None) -> list[str]:
+    """Every ``pattern`` string in the model-facing schema, in document order.
+
+    ``cadai probe`` uses this to prove the schema a server receives is
+    acceptable before an engineer blames the model for a 400.
+    """
+    found: list[str] = []
+
+    def walk(value: Any) -> None:
+        if isinstance(value, dict):
+            pattern = value.get("pattern")
+            if isinstance(pattern, str):
+                found.append(pattern)
+            for child in value.values():
+                walk(child)
+        elif isinstance(value, list):
+            for child in value:
+                walk(child)
+
+    walk(schema() if node is None else node)
+    return found
