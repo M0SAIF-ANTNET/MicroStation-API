@@ -38,7 +38,10 @@ def main() -> int:
     server = create_server(config, port=0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
-    body = {"prompt": PROMPT, "spec": spec, "units": "mm", "title": "pump station p-06"}
+    # No spec and no model: the twelve items are drawn by the requirement
+    # executor, which is what the engineer runs.
+    body = {"prompt": PROMPT, "units": "mm", "sheet": {"width": 600, "height": 400},
+            "backend": "svg", "title": "pump station p-06"}
     request = urllib.request.Request(base + "/api/jobs", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json", "X-Cadai-Csrf": "1"},
                                      method="POST")
@@ -51,9 +54,18 @@ def main() -> int:
     try:
         browser.goto(base + "/")
         browser.wait_for("document.querySelector('[data-job]') !== null", timeout=30)
-        browser.evaluate(f"document.querySelector('#start-jobs [data-job=\"{job['job_id']}\"]').click()")
-        browser.wait_for("document.getElementById('st-coverage').textContent.length > 0", timeout=30)
+        browser.wait_for("document.querySelector('#start-jobs [data-job]') !== null", timeout=30)
+        for attempt in range(3):
+            browser.evaluate(f"document.querySelector('#start-jobs [data-job=\"{job['job_id']}\"]').click()")
+            try:
+                browser.wait_for("document.getElementById('st-coverage').textContent.length > 0", timeout=8)
+                break
+            except Exception:
+                if attempt == 2:
+                    raise
         browser.wait_for("document.querySelector('#jobs [data-job]') !== null", timeout=30)
+        browser.evaluate("const b=[...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='Workspace'); if(b) b.click();")
+        browser.wait_for("document.getElementById('pane-draw') && !document.getElementById('pane-draw').hidden", timeout=20)
         print("status bar:", browser.evaluate("document.getElementById('st-coverage').textContent"))
         print("card:", browser.evaluate(
             f"document.querySelector('[data-job=\"{job['job_id']}\"] .s').innerText.replace(/\\n/g, ' | ')"))

@@ -31,8 +31,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from .. import netguard
 from ..specification import SCHEMA_PROFILES, schema, schema_patterns
-from .base import (PlanRequest, PlannerError, PlannerInvalidReply, PlannerRefused, PlannerResult,
-                   PlannerTimeout, PlannerUnavailable, system_prompt)
+from .base import (PlanRequest, PlannerCancelled, PlannerError, PlannerInvalidReply, PlannerRefused,
+                   PlannerResult, PlannerTimeout, PlannerUnavailable, system_prompt)
 
 NAME = "ollama"
 MODEL_RE = re.compile(r"[A-Za-z0-9._:\-/]{1,120}\Z")
@@ -87,7 +87,11 @@ class OllamaPlanner:
         self.host = host
         self.port = int(port)
         self.model = model
+        # 0 means no deadline: the run waits for the model however long it takes.
+        # A deadline that gives up is what the engineer asked to remove; the way
+        # out of a run that will never finish is an explicit cancel, not a timer.
         self.timeout = int(timeout)
+        self.cancel_event = None
         # Which schema profile this server accepted last. Empty means untested,
         # so the tightest profile is tried first.
         self.accepted_profile: str = ""
@@ -116,6 +120,8 @@ class OllamaPlanner:
     # -- transport -----------------------------------------------------
     def _post(self, url: str, payload: dict, timeout: int) -> tuple[bytes | None, str, str, float]:
         """Return ``(body, failure, kind, elapsed)`` where kind is ok, http, timeout or network."""
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            raise PlannerCancelled("the run was cancelled before the model was asked")
         data = json.dumps(payload).encode("utf-8")
         request = Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
         opener = build_opener(ProxyHandler({}), _NoRedirect())
@@ -125,7 +131,7 @@ class OllamaPlanner:
             return time.monotonic() - started
 
         try:
-            with opener.open(request, timeout=int(timeout)) as response:
+            with opener.open(request, timeout=int(timeout) or None) as response:
                 return response.read(MAX_RESPONSE + 1), "", "ok", waited()
         except HTTPError as exc:
             return None, _http_detail(exc), "http", waited()
@@ -200,7 +206,7 @@ class OllamaPlanner:
         tags_url = url.rsplit("/", 1)[0] + "/tags"
         opener = build_opener(ProxyHandler({}), _NoRedirect())
         try:
-            with opener.open(Request(tags_url, method="GET"), timeout=int(timeout or min(self.timeout, 20))) as response:
+            with opener.open(Request(tags_url, method="GET"), timeout=int(timeout or min(self.timeout or 20, 20))) as response:
                 listed = json.loads(response.read(256 * 1024) or b"{}")
             names = [item.get("name") for item in listed.get("models", []) if isinstance(item, dict)]
             report["available_models"] = sorted(name for name in names if isinstance(name, str))
@@ -221,7 +227,7 @@ class OllamaPlanner:
                     {"role": "user", "content": 'Return {"operations": []} and nothing else.'},
                 ],
             }
-            body, failure, kind, elapsed = self._post(url, payload, int(timeout or min(self.timeout, 60)))
+            body, failure, kind, elapsed = self._post(url, payload, int(timeout or min(self.timeout or 60, 60)))
             entry: dict = {"profile": profile, "accepted": body is not None}
             if body is None:
                 entry["detail"] = failure
@@ -234,7 +240,7 @@ class OllamaPlanner:
         report["profiles"] = profiles
         report["accepted_profile"] = accepted
         report["request_accepted"] = bool(accepted)
-        report["timeout_s"] = int(timeout or min(self.timeout, 60))
+        report["timeout_s"] = int(timeout or min(self.timeout or 60, 60))
         if not accepted and any(item.get("kind") == "timeout" for item in profiles):
             report["kind"] = "timeout"
             report["advice"] = ("the server took the request and did not answer in time; that is a slow run, "

@@ -59,7 +59,7 @@
     <div class="statusbar">
       <span id="st-job">-</span><span id="st-state"></span><span id="st-stage"></span>
       <span id="st-units"></span><span id="st-ops"></span><span id="st-coverage"></span><span id="st-sheet"></span>
-      <span class="grow"></span><span id="st-queue"></span>
+      <span class="grow"></span><button class="ghost" id="cancel-job" type="button" hidden>Cancel run</button><span id="st-queue"></span>
     </div>
     <p class="export-note" id="export-note"></p>
   </section>
@@ -116,12 +116,13 @@
           <div class="align-end"><button class="secondary" id="model-check" type="button">Check model</button></div>
         </div>
         <div class="row2">
-          <div><label for="model-timeout">Model deadline (seconds)</label><input id="model-timeout" type="number" min="5" max="1800" step="5" placeholder="120"></div>
+          <div><label for="model-timeout">Model deadline (seconds, 0 = no deadline)</label><input id="model-timeout" type="number" min="0" max="86400" step="5" placeholder="0"></div>
           <div class="align-end"><button class="secondary" id="timeout-apply" type="button">Use for next job</button></div>
         </div>
-        <p class="hint">A long request is one model call. If it runs past the deadline the job says so and nothing is
-          trimmed: raise the deadline, use a smaller model, or run the text as a folder project so each section gets
-          its own call.</p>
+        <p class="hint">A run has no deadline by default: it waits for the model however long the task takes. There is
+          no timer to fail on. If you want to stop a run, use Cancel run next to its status; the slot is released and
+          the card says whether an artifact was written. A deadline above 0 is optional and only for a run you want
+          bounded.</p>
         <div class="meta" id="model-report"></div>
       </details>
 

@@ -23,13 +23,17 @@ from .knowledge import RuleReport, apply_rules, load_rules
 from .netguard import OfflineViolation
 from .coverage import audit as audit_coverage
 from .coverage import summary as coverage_summary
-from .planner import PlannerError, PlannerPipeline, build_planner
+from .planner import PlannerCancelled, PlannerError, PlannerPipeline, build_planner
 from .planner.repair import complete as repair_plan
 from .retrieval import ProjectRecord, open_store
 from .runlog import RunLog
 from .specification import Spec, SpecError
 
-STATES = ("planned", "running", "succeeded", "partial", "failed")
+STATES = ("planned", "running", "succeeded", "partial", "cancelled", "failed")
+
+
+class JobCancelled(RuntimeError):
+    """The engineer stopped this run. Not a failure and not a timeout."""
 
 
 def _now() -> str:
@@ -88,6 +92,8 @@ class JobManager:
         self.library = dict(library or {})
         self.include_content = bool(config.get("logging.include_content", False))
         self._lock = threading.Lock()
+        self._cancel: dict[str, threading.Event] = {}
+        self._pool = None
         self._planner_override = planner
         self._backend_override = backend
         self.store = store
@@ -176,6 +182,33 @@ class JobManager:
             return "ollama"
         return "local"
 
+    def cancel_event(self, job_id: str) -> threading.Event:
+        with self._lock:
+            return self._cancel.setdefault(job_id, threading.Event())
+
+    def cancel(self, job_id: str) -> dict:
+        """Stop a run on purpose. The slot is released, and the artifact state is stated."""
+        status = self.get(job_id)
+        if status is None:
+            return {"cancelled": False, "job_id": job_id, "reason": "no such job"}
+        if status.get("state") not in ("queued", "running"):
+            return {"cancelled": False, "job_id": job_id,
+                    "reason": f"the job already finished as {status.get('state')}"}
+        self.cancel_event(job_id).set()
+        pool_note = {}
+        if self._pool is not None:
+            pool_note = self._pool.cancel(job_id)
+        job_dir = self.jobs_root / job_id
+        if pool_note.get("state") == "queued":
+            status.update(state="cancelled", stage="cancelled", finished_at=_now(),
+                          error="cancelled before it started; nothing was drawn")
+            status.setdefault("progress", {})
+            status["progress"].update(label="cancelled before it started")
+            self._write_status(job_dir, status)
+        self.log.event("job", "cancel requested", job_id=job_id, detail=pool_note.get("reason", ""))
+        return {"cancelled": True, "job_id": job_id, "state": pool_note.get("state", "running"),
+                "reason": pool_note.get("reason") or "the run stops at its next stage"}
+
     def create(self, request: "JobRequest") -> tuple[str, Path, dict]:
         """Make the job folder and a queued status, without running anything."""
         with self._lock:
@@ -216,6 +249,7 @@ class JobManager:
         return job_id, job_dir, status
 
     def submit_async(self, raw: "JobRequest | Mapping[str, Any]", pool: Any) -> dict:
+        self._pool = pool
         """Queue the job and return its queued status immediately."""
         request = JobRequest.coerce(raw)
         job_id, job_dir, status = self.create(request)
@@ -249,6 +283,8 @@ class JobManager:
         milestones = {"validate": 20, "plan": 25, "compiled": 70, "render": 85}
 
         def stage(name: str, detail: str = "", **fields: Any) -> None:
+            if self.cancel_event(job_id).is_set():
+                raise JobCancelled("cancelled")
             status["stage"] = name
             if name in milestones:
                 status["progress"] = {"percent": milestones[name], "label": name, "ceiling": 95}
@@ -288,8 +324,11 @@ class JobManager:
                                 "rules": rules_report.to_dict(), "context_used": []}
             else:
                 stage("plan", f"planning with {planner_name}")
+                planner = self._planner_for(planner_name, request.model, request.timeout)
+                if hasattr(planner, "cancel_event"):
+                    planner.cancel_event = self.cancel_event(job_id)
                 pipeline = PlannerPipeline(
-                    self._planner_for(planner_name, request.model, request.timeout),
+                    planner,
                     rules=self.rules,
                     store=self.store,
                     max_attempts=int(self.config.get("planner.max_attempts", 2)),
@@ -385,6 +424,20 @@ class JobManager:
             self.log.event("job", "job succeeded", job_id=job_id, artifact=artifact.path.name,
                            bytes=status["artifact"]["bytes"])
             self._index(job_id, job_dir, request, spec, status)
+            return status
+        except (JobCancelled, PlannerCancelled):
+            status["state"] = "cancelled"
+            status["stage"] = "cancelled"
+            written = bool(status.get("artifact"))
+            status["error"] = ("cancelled by the engineer; " +
+                               ("the artifact from this run is on disk and stays as it is"
+                                if written else "no artifact was written"))
+            status.setdefault("progress", {})
+            status["progress"]["label"] = ("cancelled after the artifact was written" if written
+                                           else "cancelled before any artifact was written")
+            status["finished_at"] = _now()
+            self._write_status(job_dir, status)
+            self.log.event("job", "job cancelled", job_id=job_id, artifact_written=written)
             return status
         except (PlannerError, SpecError, BackendError, OfflineViolation, ValueError, OSError) as exc:
             status["state"] = "failed"

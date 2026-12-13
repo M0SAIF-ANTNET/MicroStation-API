@@ -144,7 +144,8 @@ def _parse_item(index: int, text: str, so_far: Sequence[Requirement]) -> list[Re
         anchor_here = any(anchor is req for req in found)
         body = values[1:] if (anchor_here and values) else list(values)
         missing = "" if len(body) >= count else (
-            f"{count} line(s) of text are asked for and the request gives no text for them")
+            f"{count} line(s) of text are asked for and the request gives no text for them "
+            "(write the lines in quotes, e.g. \"NOTE ONE\", \"NOTE TWO\", \"NOTE THREE\")")
         add("text_lines", {"count": count, "height": height, "spacing": spacing, "values": body},
             refs=(anchor.id,) if anchor else (), needs_input=missing)
         cut(match)
@@ -182,7 +183,15 @@ def _parse_item(index: int, text: str, so_far: Sequence[Requirement]) -> list[Re
                 centres = [[float(value), header_y]
                            for value in re.findall(r"-?\d+(?:\.\d+)?", listed.group(1))]
         add("circles", {"radius": radius, "count": count, "centres": centres})
-        cut(match)
+        # Only the part that named the centres is consumed: what follows on the
+        # same line can be another requirement ("each with a concentric circle
+        # r 20"), and consuming the rest of the line is how that one vanished.
+        points = list(POINT.finditer(rest))
+        if points:
+            keep = match.start(3) + points[-1].end()
+            work = work[:match.start()] + " " * (keep - match.start()) + work[keep:]
+        else:
+            cut(match)
 
     for match in CONCENTRIC.finditer(work):
         circles = _last(found, "circles") or _last(so_far, "circles")
@@ -509,3 +518,84 @@ def summary(report: Mapping[str, Any], repairs: Sequence[Mapping[str, Any]] = ()
         "requirements": len(report.get("requirements") or []),
         "repairs": list(repairs),
     }
+
+
+# -- drawing the requirements without a model ------------------------------
+
+def build(requirements: Sequence[Requirement], *, units: str = "unitless") -> tuple[list[dict], list[Requirement]]:
+    """Draw every requirement from its own type and parameters.
+
+    This is the part that makes the result repeatable: a requirement that states
+    its geometry is drawn by this function, not by a model. A 7B model does not
+    have to remember item 11 or compute where item 12 sits, because neither is
+    its job any more. Anything this function cannot draw is returned as
+    unresolved, with its id, so the caller can ask a model for exactly that
+    line instead of the whole sheet.
+    """
+    ops: list[dict] = []
+    unresolved: list[Requirement] = []
+    anchors: dict[str, tuple[float, float]] = {}
+    for req in requirements:
+        params = dict(req.params)
+        rid = req.id
+        if req.kind == "rectangle":
+            ops.append({"op": "rectangle", "x": params["x"], "y": params["y"],
+                        "width": params["width"], "height": params["height"], "requirement": rid})
+        elif req.kind == "circles":
+            centres = [tuple(centre) for centre in params.get("centres") or []]
+            if not centres:
+                unresolved.append(req)
+                continue
+            for cx, cy in centres:
+                ops.append({"op": "circle", "cx": cx, "cy": cy, "radius": params["radius"],
+                            "requirement": rid})
+            anchors[rid] = centres[0]
+        elif req.kind == "line":
+            ops.append({"op": "line", "x1": params["x1"], "y1": params["y1"],
+                        "x2": params["x2"], "y2": params["y2"], "requirement": rid})
+        elif req.kind == "polyline":
+            ops.append({"op": "polyline", "points": [list(point) for point in params["points"]],
+                        "requirement": rid})
+        elif req.kind == "text":
+            op = {"op": "text", "x": params["x"], "y": params["y"], "value": params["value"],
+                  "requirement": rid}
+            if params.get("height"):
+                op["height"] = params["height"]
+            ops.append(op)
+            anchors[rid] = (params["x"], params["y"])
+        elif req.kind == "dimension":
+            op = {"op": "dimension", "x1": params["x1"], "y1": params["y1"],
+                  "x2": params["x2"], "y2": params["y2"], "requirement": rid}
+            if params.get("label"):
+                op["value"] = params["label"]
+            ops.append(op)
+        elif req.kind == "vertical_drop":
+            header_y = params.get("header_y")
+            if header_y is None:
+                unresolved.append(req)
+                continue
+            for cx, cy in params.get("centres") or []:
+                ops.append({"op": "line", "x1": cx, "y1": cy, "x2": cx, "y2": float(header_y),
+                            "requirement": rid})
+        elif req.kind == "text_lines":
+            values = [str(value) for value in params.get("values") or []]
+            spacing = float(params.get("spacing") or 0.0)
+            anchor = anchors.get((req.refs or ("",))[0])
+            if not values or not spacing or anchor is None:
+                unresolved.append(req)
+                continue
+            height = float(params.get("height") or 3.0)
+            for index, value in enumerate(values):
+                ops.append({"op": "text", "x": anchor[0], "y": round(anchor[1] - spacing * (index + 1), 6),
+                            "value": value, "height": height, "requirement": rid,
+                            "resolved_from": (req.refs or ("",))[0]})
+        else:
+            unresolved.append(req)
+    return ops, unresolved
+
+
+def executable(requirements: Sequence[Requirement]) -> list[Requirement]:
+    """The requirements that need no model: every one ``build`` can draw."""
+    _, unresolved = build(requirements)
+    blocked = {id(req) for req in unresolved}
+    return [req for req in requirements if id(req) not in blocked]

@@ -66,6 +66,10 @@ class JobPool:
         self._cv = threading.Condition(self._lock)
         self._state: dict[str, dict] = {}
         self._done: dict[str, threading.Event] = {}
+        # One event per job so a run can be stopped on purpose. A slot is held
+        # until the work returns; cancelling a queued job frees it at once and
+        # cancelling a running one sets the flag the job checks between stages.
+        self._cancel: dict[str, threading.Event] = {}
         self._queues: dict[str, deque] = {name: deque() for name in self.limits}
         self._running: dict[str, list[str]] = {name: [] for name in self.limits}
         self._stop = False
@@ -86,6 +90,7 @@ class JobPool:
                                    "submitted_at": _now(), "started_at": "", "finished_at": "", "error": "",
                                    "position": 0, "queue_reason": ""}
             self._done[job_id] = threading.Event()
+            self._cancel[job_id] = threading.Event()
             self._queues[resource].append((job_id, work, on_start))
             self._relabel_locked()
             self._cv.notify_all()
@@ -147,6 +152,39 @@ class JobPool:
                     event = self._done.get(job_id)
                 if event is not None:
                     event.set()
+
+    def cancel_event(self, job_id: str) -> threading.Event:
+        with self._lock:
+            return self._cancel.setdefault(job_id, threading.Event())
+
+    def cancel(self, job_id: str) -> dict:
+        """Stop a queued job now, or ask a running one to stop at its next stage."""
+        with self._cv:
+            event = self._cancel.setdefault(job_id, threading.Event())
+            event.set()
+            row = self._state.get(job_id)
+            if row is None:
+                return {"cancelled": False, "reason": "this pool is not running that job"}
+            for resource, queue in self._queues.items():
+                for index, (queued_id, _work, _on_start) in enumerate(list(queue)):
+                    if queued_id == job_id:
+                        del queue[index]
+                        row.update(state="cancelled", finished_at=_now(),
+                                   error="cancelled before it started; nothing was drawn")
+                        self._relabel_locked()
+                        done = self._done.get(job_id)
+                        if done is not None:
+                            done.set()
+                        if self.log is not None:
+                            self.log.event("queue", "queued job cancelled", job_id=job_id, resource=resource)
+                        return {"cancelled": True, "state": "queued",
+                                "reason": "cancelled before it started; the slot was never taken"}
+            if row["state"] == "running":
+                if self.log is not None:
+                    self.log.event("queue", "cancel requested for a running job", job_id=job_id)
+                return {"cancelled": True, "state": "running",
+                        "reason": "the run stops at its next stage; a model call in flight has to return first"}
+            return {"cancelled": False, "reason": f"the job is already {row['state']}"}
 
     # -- reading -------------------------------------------------------
     def info(self, job_id: str) -> dict:

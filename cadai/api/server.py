@@ -449,6 +449,22 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/library":
             self._json(200, self.references.listing())
             return
+        if path == "/api/db/test":
+            from .. import db as company_db
+            report = company_db.test(self.manager.config)
+            self._json(200 if report.get("ok") else 422, report)
+            return
+        if path == "/api/db/query":
+            from .. import db as company_db
+            payload = self._read_json()
+            try:
+                result = company_db.query(self.manager.config, str(payload.get("sql") or ""),
+                                          limit=int(payload.get("limit") or 0) or None)
+            except (company_db.DbError, company_db.DbNotConfigured, OfflineViolation) as exc:
+                self._json(422, {"ok": False, "error": str(exc)})
+                return
+            self._json(200, {"ok": True, **result})
+            return
         if path == "/api/provider":
             self._json(200, self.online.state())
             return
@@ -490,6 +506,14 @@ class Handler(BaseHTTPRequestHandler):
             status = self.manager.submit_async(request, self.pool) if wants_async else self.manager.submit(request)
             self._json(202 if wants_async else (200 if status["state"] in ("succeeded", "partial", "planned") else 422), status)
             return
+        if path == "/api/db/status":
+            from .. import db as company_db
+            self._json(200, company_db.status(self.manager.config))
+            return
+        if path == "/api/v8i":
+            from .. import v8i as v8i_ready
+            self._json(200, v8i_ready.probe(self.manager.config))
+            return
         if path == "/api/knowledge/index":
             payload = self._read_json()
             fixtures = Path(str(payload.get("fixtures") or "")).resolve()
@@ -499,6 +523,11 @@ class Handler(BaseHTTPRequestHandler):
             from ..retrieval import index_fixtures
             count = index_fixtures(fixtures, self.manager.store) if self.manager.store else 0
             self._json(200, {"indexed": count, "store": self.manager.store_stats()})
+            return
+        if path.startswith("/api/jobs/") and path.endswith("/cancel"):
+            job_id = path[len("/api/jobs/"):-len("/cancel")].strip("/")
+            result = self.manager.cancel(job_id)
+            self._json(200 if result.get("cancelled") else 409, result)
             return
         if path == "/api/project/intake":
             self._json(200, self._intake())

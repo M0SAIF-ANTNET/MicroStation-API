@@ -223,6 +223,17 @@ function renderStatusBar() {
   }
   if (queue.queue_reason && job.state === "queued") bits.push(queue.queue_reason);
   $("st-queue").textContent = bits.join(" - ");
+  const cancel = $("cancel-job");
+  cancel.hidden = !(job.state === "queued" || job.state === "running");
+  cancel.onclick = async () => {
+    cancel.disabled = true;
+    try {
+      const result = await api(`/api/jobs/${encodeURIComponent(job.job_id)}/cancel`, { method: "POST" });
+      setStatus("status", result.reason || "Cancel requested.", "warn");
+      await loadJob(job.job_id);
+    } catch (error) { setStatus("status", error.message, "error"); }
+    finally { cancel.disabled = false; }
+  };
 }
 function jobBadge(job) {
   const queue = job.queue || {};

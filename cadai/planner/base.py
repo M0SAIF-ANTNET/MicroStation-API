@@ -9,6 +9,10 @@ class PlannerError(RuntimeError):
     """A planner could not produce a usable plan. The message is shown to engineers."""
 
 
+class PlannerCancelled(PlannerError):
+    """The engineer stopped the run. Not a model failure and not a timeout."""
+
+
 class PlannerUnavailable(PlannerError):
     """The local model server did not answer: a connection failure, not a bad plan."""
 

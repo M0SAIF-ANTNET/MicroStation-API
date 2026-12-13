@@ -36,7 +36,23 @@ DEFAULTS: dict[str, Any] = {
         "allowed_hosts": [],
         "local_model": {"host": "127.0.0.1", "port": 11434},
     },
-    "planner": {"default": "rule_based", "max_attempts": 2, "retrieval_results": 2, "timeout": 120},
+    "planner": {"default": "rule_based", "max_attempts": 2, "retrieval_results": 2, "timeout": 0},
+    "database": {
+        # The company database. Off until an engineer fills this in; every value
+        # here is a location or the NAME of an environment variable, never a
+        # credential. Read-only queries only, and a server host has to be
+        # loopback or listed in allow_hosts.
+        "driver": "",
+        "path": "",
+        "host": "",
+        "port": 0,
+        "database": "",
+        "user_env": "CADAI_DB_USER",
+        "password_env": "CADAI_DB_PASSWORD",
+        "allow_hosts": [],
+        "timeout": 30,
+        "max_rows": 500,
+    },
     "backend": {
         "default": "svg",
         "microstation_v8i": {"exe": "", "mvba": "", "timeout": 180},

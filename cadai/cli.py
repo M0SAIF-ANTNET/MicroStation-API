@@ -27,8 +27,11 @@ from .symbols import load_library
 
 
 def _install_guard(config) -> None:
+    # The company database may sit on a host the engineer listed for it; that
+    # list is part of the offline policy, not a second, looser rule.
+    database_hosts = [str(host) for host in (config.get("database.allow_hosts") or [])]
     netguard.install_guard(allow_outbound=bool(config.get("network.allow_outbound", False)),
-                           allowed_hosts=config.get("network.allowed_hosts") or [])
+                           allowed_hosts=list(config.get("network.allowed_hosts") or []) + database_hosts)
 
 
 def _manager(config, *, store_url: str | None = None) -> JobManager:
@@ -409,6 +412,34 @@ def cmd_history(args, config) -> int:
     return 0
 
 
+def cmd_db(args, config) -> int:
+    from . import db as company_db
+    if args.action == "status":
+        print(json.dumps(company_db.status(config), ensure_ascii=False, indent=2))
+        return 0
+    if args.action == "test":
+        report = company_db.test(config)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if report.get("ok") else 1
+    if not args.sql:
+        print("db query needs --sql \"SELECT ...\"", file=sys.stderr)
+        return 2
+    try:
+        result = company_db.query(config, args.sql, limit=args.limit or None)
+    except (company_db.DbError, company_db.DbNotConfigured, OfflineViolation) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
+        return 1
+    print(json.dumps({"ok": True, **result}, ensure_ascii=False, indent=2, default=str))
+    return 0
+
+
+def cmd_v8i(args, config) -> int:
+    from . import v8i as v8i_ready
+    report = v8i_ready.probe(config) if args.probe else v8i_ready.status(config)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cadai", description="Offline prompt-to-CAD pipeline")
     parser.add_argument("--version", action="version", version=f"cadai {__version__}")
@@ -511,6 +542,16 @@ def build_parser() -> argparse.ArgumentParser:
     probe.add_argument("--model", default="", help="local model tag, e.g. qwen2.5-coder:7b")
     probe.add_argument("--timeout", type=int, default=0)
     probe.set_defaults(func=cmd_probe)
+
+    database = sub.add_parser("db", help="company database: status, test, one read-only query")
+    database.add_argument("action", choices=["status", "test", "query"], nargs="?", default="status")
+    database.add_argument("--sql", help="a SELECT or WITH statement")
+    database.add_argument("--limit", type=int, default=0)
+    database.set_defaults(func=cmd_db)
+
+    v8i = sub.add_parser("v8i", help="MicroStation V8i readiness: what is configured and what is unverified")
+    v8i.add_argument("--probe", action="store_true", help="the full picture, not just the config check")
+    v8i.set_defaults(func=cmd_v8i)
 
     backends = sub.add_parser("backends", help="list drawing backends")
     backends.set_defaults(func=cmd_backends)

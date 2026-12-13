@@ -111,22 +111,46 @@ class RepairTest(unittest.TestCase):
 
 
 class JobStateTest(unittest.TestCase):
-    def test_job_is_partial_when_an_item_is_not_drawn(self):
+    def test_the_requirement_executor_draws_it_without_a_model(self):
+        """The twelve-item request never reaches a model: the requirements are the plan."""
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = make_manager(Path(tmp))
+            status = manager.submit(JobRequest(prompt=PROMPT, units="mm",
+                                               sheet={"width": 600, "height": 400}, backend="svg"))
+            self.assertEqual(status["spec_summary"]["planner"], "requirement_executor")
+            self.assertEqual(status["state"], "partial")
+            self.assertEqual(status["coverage"]["counts"]["verified"], 11)
+            self.assertEqual(status["coverage"]["counts"]["missing"], 0)
+            self.assertEqual([row["index"] for row in status["coverage"]["items"]], [12])
+            job_dir = manager.jobs_root / status["job_id"]
+            spec = json.loads((job_dir / "spec.json").read_text(encoding="utf-8"))
+            drops = [op for op in spec["operations"]
+                     if op["op"] == "line" and op["x1"] == op["x2"] and op["y1"] == 280]
+            self.assertEqual(sorted(op["x1"] for op in drops), [120, 300])
+            for op in drops:
+                self.assertEqual(op["y2"], 180)
+                self.assertTrue(op.get("requirement"), "every operation carries its requirement id")
+            dimension = next(op for op in spec["operations"] if op["op"] == "dimension")
+            self.assertEqual(dimension["value"], "600")
+            saved = json.loads((job_dir / "coverage.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["mode"], "declared")
+            self.assertTrue(all(op.get("requirement") for op in spec["operations"]))
+
+    def test_a_model_plan_is_repaired_when_the_executor_cannot_draw(self):
+        """A prose item sends the request to the planner; the audit and the one
+        bounded repair round still apply to what the model returns."""
+        prompt = "\n".join(line for line in PROMPT.splitlines() if not line.startswith("12)")) + \
+            "\n12) a general note block under the drawing, with no numbers at all\n"
         raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as tmp:
             manager = make_manager(Path(tmp), planner=_ModelOutput(raw))
-            status = manager.submit(JobRequest(prompt=PROMPT, units="mm",
+            status = manager.submit(JobRequest(prompt=prompt, units="mm",
                                                sheet={"width": 600, "height": 400},
                                                backend="svg", planner="ollama"))
-            self.assertEqual(status["state"], "partial")
-            self.assertEqual(status["progress"]["percent"], 100)
-            self.assertIn("not drawn", status["progress"]["label"])
-            self.assertEqual(status["coverage"]["not_drawn"], 1)
-            self.assertEqual([row["index"] for row in status["coverage"]["items"]], [12])
+            self.assertEqual(status["spec_summary"]["planner"], "ollama")
             job_dir = manager.jobs_root / status["job_id"]
-            self.assertTrue(list(job_dir.glob("*.svg")))
             saved = json.loads((job_dir / "coverage.json").read_text(encoding="utf-8"))
-            self.assertEqual(saved["counts"]["verified"], 11)
+            self.assertTrue(saved["repairs"])
             self.assertEqual(saved["repairs"][0]["item"], 5)
             spec = json.loads((job_dir / "spec.json").read_text(encoding="utf-8"))
             verticals = [op for op in spec["operations"]

@@ -16,6 +16,7 @@ from ..specification import Spec, SpecError
 from ..requirements import extract as extract_requirements
 from ..requirements import resolve_raw
 from . import intent
+from .direct import NAME as DIRECT_NAME, direct_raw
 from .base import PlanRequest, Planner, PlannerError, PlannerResult
 
 
@@ -84,6 +85,34 @@ class PlannerPipeline:
         )
         self._log("plan", f"planning with {self.planner.name}", job_id=job_id, context=len(context))
         notes: list[str] = []
+        # Before any planner is built: an enumerated request whose items state
+        # their own geometry is drawn by the requirement executor. No model, so
+        # no repeated mistake, and the same sheet on every run.
+        direct, direct_note = direct_raw(request)
+        if direct is not None:
+            try:
+                spec = Spec.from_dict(direct, max_operations=int(self.rules.get("max_operations", 500)))
+                if spec.units == "unitless" and units != "unitless":
+                    spec = spec.with_units(units)
+                adjusted, report = apply_rules(spec, self.rules)
+                if not report.ok:
+                    raise SpecError("; ".join(report.errors))
+                ignored = intent.check(request.prompt, adjusted)
+                if ignored:
+                    raise SpecError(ignored)
+                primitives = compile_spec(adjusted, library=self.library)
+                missing = {prim["kind"] for prim in primitives} - set(request.capabilities)
+                if missing:
+                    raise CapabilityError(
+                        f"the chosen backend cannot draw: {', '.join(sorted(missing))}. "
+                        f"Supported: {', '.join(sorted(request.capabilities))}.")
+                self._log("plan", f"drawn by the requirement executor: {direct_note}", job_id=job_id)
+                return JobPlan(spec=adjusted, planner=DIRECT_NAME, model=None, attempts=1,
+                               notes=notes + [direct_note, "no model was asked"],
+                               rules=report, context=context, primitives=primitives)
+            except SpecError as exc:
+                self._log("plan", f"the requirement executor produced an invalid spec ({exc}); "
+                                  "falling back to the planner", job_id=job_id, level="warning")
         feedback = ""
         last_error = ""
         for attempt in range(1, self.max_attempts + 1):
