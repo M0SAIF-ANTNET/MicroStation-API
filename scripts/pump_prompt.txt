@@ -1,0 +1,13 @@
+Draw a pump station on a 600x400 mm sheet, all mm:
+1) border rectangle at (0,0) size 600x400
+2) title block 200x50 at (390,10), text "PUMP STATION P-06" height 6 at (395,45), text "SHEET 1 OF 1" height 4 at (395,25)
+3) two pump circles r 45 at (120,280) and (300,280), each with a concentric circle r 20 at the same centre
+4) a suction header line from (60,180) to (420,180)
+5) vertical drop lines from each pump centre down to that header
+6) a discharge line from (420,180) to (540,180) then up to (540,340)
+7) a control panel rectangle 80x120 at (480,40)
+8) text "PANEL" height 5 at (490,150)
+9) three valve circles r 8 on the suction header at x = 100, 200 and 340
+10) a dimension line under the drawing from (0,20) to (600,20) labelled "600"
+11) a vertical line from (560,340) to (560,375) with text "N" height 6 at (558,382)
+12) text "NOTES:" height 5 at (20,60), then three lines of text height 3 below it at 8 mm spacing

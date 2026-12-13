@@ -78,6 +78,9 @@ def system_prompt(request: PlanRequest) -> str:
         "closed=true draws the chord as well; for a half circle that chord is the diameter. "
         "Never answer a request for a half circle with a circle operation.",
         "Angles are degrees, counter-clockwise from +X, with +Y up.",
+        "Give every operation the requirement id it satisfies, as \"requirement\": \"R3\".",
+        "Never compute a derived coordinate: to place something below an earlier element, "
+        "use \"ref\": \"R3\" with \"dx\" and \"dy\" offsets and let the executor resolve it.",
         "All coordinates and sizes are in the drawing's master units.",
         f"The drawing uses units: {request.units}.",
         "Never invent dimensions. If a dimension, position or unit is missing, or the request needs an "

@@ -1,0 +1,28 @@
+{
+  "spec_version": 1,
+  "units": "mm",
+  "sheet": {"width": 600, "height": 400},
+  "operations": [
+    {"op": "rectangle", "x": 0, "y": 0, "width": 600, "height": 400, "layer": "BORDER"},
+    {"op": "rectangle", "x": 390, "y": 10, "width": 200, "height": 50, "layer": "TITLE"},
+    {"op": "text", "x": 395, "y": 45, "value": "PUMP STATION P-06", "height": 6, "layer": "TITLE"},
+    {"op": "text", "x": 395, "y": 25, "value": "SHEET 1 OF 1", "height": 4, "layer": "TITLE"},
+    {"op": "circle", "cx": 120, "cy": 280, "radius": 45, "layer": "EQUIPMENT"},
+    {"op": "circle", "cx": 120, "cy": 280, "radius": 20, "layer": "EQUIPMENT"},
+    {"op": "circle", "cx": 300, "cy": 280, "radius": 45, "layer": "EQUIPMENT"},
+    {"op": "circle", "cx": 300, "cy": 280, "radius": 20, "layer": "EQUIPMENT"},
+    {"op": "line", "x1": 60, "y1": 180, "x2": 420, "y2": 180, "layer": "PIPING"},
+    {"op": "line", "x1": 120, "y1": 280, "x2": 60, "y2": 180, "layer": "PIPING"},
+    {"op": "line", "x1": 300, "y1": 280, "x2": 420, "y2": 180, "layer": "PIPING"},
+    {"op": "polyline", "points": [[420, 180], [540, 180], [540, 340]], "layer": "PIPING"},
+    {"op": "rectangle", "x": 480, "y": 40, "width": 80, "height": 120, "layer": "EQUIPMENT"},
+    {"op": "text", "x": 490, "y": 150, "value": "PANEL", "height": 5, "layer": "ANNOTATION"},
+    {"op": "circle", "cx": 100, "cy": 180, "radius": 8, "layer": "PIPING"},
+    {"op": "circle", "cx": 200, "cy": 180, "radius": 8, "layer": "PIPING"},
+    {"op": "circle", "cx": 340, "cy": 180, "radius": 8, "layer": "PIPING"},
+    {"op": "dimension", "x1": 0, "y1": 20, "x2": 600, "y2": 20, "layer": "DIMENSION"},
+    {"op": "line", "x1": 560, "y1": 340, "x2": 560, "y2": 375, "layer": "ANNOTATION"},
+    {"op": "text", "x": 558, "y": 382, "value": "N", "height": 6, "layer": "ANNOTATION"},
+    {"op": "text", "x": 20, "y": 60, "value": "NOTES:", "height": 5, "layer": "ANNOTATION"}
+  ]
+}

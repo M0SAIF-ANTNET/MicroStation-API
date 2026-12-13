@@ -13,6 +13,8 @@ from ..backends.base import ALL_KINDS, CapabilityError
 from ..geometry import compile_spec
 from ..knowledge import RuleReport, apply_rules
 from ..specification import Spec, SpecError
+from ..requirements import extract as extract_requirements
+from ..requirements import resolve_raw
 from . import intent
 from .base import PlanRequest, Planner, PlannerError, PlannerResult
 
@@ -92,7 +94,17 @@ class PlannerPipeline:
                 raise
             notes.extend(result.notes)
             try:
-                spec = Spec.from_dict(result.raw, max_operations=int(self.rules.get("max_operations", 500)))
+                raw = result.raw
+                # A planner that references an earlier element instead of
+                # computing a derived coordinate has its offsets applied here,
+                # before validation, so the arithmetic happens once.
+                try:
+                    requirements = extract_requirements(request.prompt)
+                    if requirements:
+                        raw = resolve_raw(raw, requirements)
+                except (ValueError, TypeError):
+                    raw = result.raw
+                spec = Spec.from_dict(raw, max_operations=int(self.rules.get("max_operations", 500)))
                 if spec.units == "unitless" and units != "unitless":
                     spec = spec.with_units(units)
                     notes.append(f"units defaulted to the job setting: {units}")

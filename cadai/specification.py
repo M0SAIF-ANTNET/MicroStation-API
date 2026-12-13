@@ -97,6 +97,12 @@ OPTIONAL_FIELDS = {
     "rounded_rectangle": ("layer",),
     "dimension": ("layer", "offset", "value", "height"),
 }
+# Every operation may say which requirement it satisfies, and which element a
+# position was resolved from. Both are traceability, not geometry.
+EXTRA_FIELDS = ("requirement", "resolved_from")
+REQUIREMENT_ID_RE = re.compile(r"R\d{1,3}\Z")
+for _kind, _fields in list(OPTIONAL_FIELDS.items()):
+    OPTIONAL_FIELDS[_kind] = tuple(_fields) + EXTRA_FIELDS
 OPERATION_KINDS = tuple(REQUIRED_FIELDS)
 TOP_LEVEL_FIELDS = ("spec_version", "version", "operations", "units", "sheet", "meta")
 SHEET_FIELDS = ("width", "height", "margin")
@@ -328,6 +334,12 @@ def normalize_operation(raw: Any) -> dict:
             op["height"] = height
     if "layer" in raw:
         op["layer"] = _layer(raw["layer"])
+    for key in EXTRA_FIELDS:
+        if key in raw:
+            value = raw[key]
+            if not isinstance(value, str) or not REQUIREMENT_ID_RE.match(value):
+                raise SpecError(f"{key} must be a requirement id such as R3.")
+            op[key] = value
     return op
 
 

@@ -21,12 +21,15 @@ from .backends import BackendError, RenderContext, build_backend
 from .geometry import bbox, compile_spec, counts
 from .knowledge import RuleReport, apply_rules, load_rules
 from .netguard import OfflineViolation
+from .coverage import audit as audit_coverage
+from .coverage import summary as coverage_summary
 from .planner import PlannerError, PlannerPipeline, build_planner
+from .planner.repair import complete as repair_plan
 from .retrieval import ProjectRecord, open_store
 from .runlog import RunLog
 from .specification import Spec, SpecError
 
-STATES = ("planned", "running", "succeeded", "failed")
+STATES = ("planned", "running", "succeeded", "partial", "failed")
 
 
 def _now() -> str:
@@ -310,6 +313,33 @@ class JobManager:
             if missing:
                 raise BackendError(f"the {backend_name} backend cannot draw: {', '.join(sorted(missing))}")
 
+            # A plan can satisfy every rule and still leave requested items off
+            # the sheet. Audit the request item by item, put back the details
+            # the request itself fixes, and record what is still not drawn.
+            coverage_report: dict = {"applicable": False}
+            coverage_repairs: list[dict] = []
+            try:
+                coverage_report = audit_coverage(request.prompt, spec)
+                if coverage_report.get("applicable"):
+                    repaired, coverage_repairs = repair_plan(request.prompt, spec, coverage_report)
+                    if coverage_repairs:
+                        repaired, rules_again = apply_rules(repaired, self.rules)
+                        if rules_again.ok:
+                            spec, rules_report = repaired, rules_again
+                            primitives = compile_spec(spec, library=self.library)
+                            coverage_report = audit_coverage(request.prompt, spec)
+                            stage("repair", f"put back {sum(len(row['actions']) for row in coverage_repairs)} "
+                                             "requested detail(s) the plan dropped")
+                            plan_summary["notes"] = list(plan_summary.get("notes") or []) + [
+                                action for row in coverage_repairs for action in row["actions"]]
+                    (job_dir / "coverage.json").write_text(json.dumps(
+                        {**coverage_report, "repairs": coverage_repairs}, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8")
+                    status["coverage"] = coverage_summary(coverage_report, coverage_repairs)
+            except (SpecError, ValueError) as exc:  # the audit must never fail a drawing
+                coverage_report = {"applicable": False, "error": str(exc)}
+                self.log.event("coverage", f"the item audit did not run: {exc}", job_id=job_id, level="warning")
+
             (job_dir / "spec.json").write_text(spec.to_json(), encoding="utf-8")
             status["spec_summary"] = plan_summary
             status["rules"] = rules_report.to_dict()
@@ -344,8 +374,11 @@ class JobManager:
                 "sha256": _hash_file(artifact.path),
                 "details": artifact.details,
             }
-            status["progress"] = {"percent": 100, "label": "artifact written", "ceiling": 100, "verified": True}
-            status["state"] = "succeeded"
+            not_drawn = int((status.get("coverage") or {}).get("not_drawn") or 0)
+            label = "artifact written" if not not_drawn else (
+                f"artifact written, {not_drawn} requested item(s) not drawn")
+            status["progress"] = {"percent": 100, "label": label, "ceiling": 100, "verified": True}
+            status["state"] = "partial" if not_drawn else "succeeded"
             status["stage"] = "done"
             status["finished_at"] = _now()
             self._write_status(job_dir, status)

@@ -202,6 +202,13 @@ function renderStatusBar() {
   $("st-units").textContent = job.units ? "units: " + job.units : "";
   const summary = job.spec_summary || {};
   $("st-ops").textContent = summary.op_count ? `items: ${summary.op_count}` : "";
+  const coverage = job.coverage && job.coverage.applicable ? job.coverage : null;
+  const counts = (coverage && coverage.counts) || {};
+  $("st-coverage").textContent = coverage
+    ? `requested: ${counts.verified || 0}/${counts.requested || 0} drawn` +
+      (coverage.not_drawn ? ` - ${coverage.not_drawn} not drawn` : "")
+    : "";
+  $("st-coverage").className = coverage && coverage.not_drawn ? "warn-text" : "";
   const page = state.formats && state.formats.page;
   $("st-sheet").textContent = page && page.width_mm
     ? `sheet: ${page.width_mm} x ${page.height_mm} mm${page.exact ? "" : " (unitless, 1 unit = 1 mm)"}` : "";
@@ -265,12 +272,17 @@ function renderJobs(list) {
            <span>${progress.percent}%${progress.total ? ` - ${progress.done}/${progress.total} sections` : ""}
            ${progress.verified ? " - artifact written" : ""}</span></div>`);
     const skipped = job.sections_skipped ? ` - ${job.sections_skipped} section(s) not run` : "";
+    const cov = job.coverage && job.coverage.applicable ? job.coverage : null;
+    const covLine = cov ? `<br><span class="why${cov.not_drawn ? " bad-text" : ""}">items ${(cov.counts || {}).verified || 0}/${(cov.counts || {}).requested || 0} drawn` +
+      (cov.not_drawn ? `: ${(cov.items || []).map((row) => `#${row.index}`).join(", ")} not drawn` : "") +
+      `</span>` : "";
     return `<div class="item ${state.job && state.job.job_id === job.job_id ? "on" : ""}" data-job="${esc(job.job_id)}">
       <div class="t"><span><span class="dot ${esc(jobBadge(job))}"></span> ${esc(job.title || job.job_id)}</span>
         <span class="badge ${esc(jobBadge(job))}">${esc(jobBadge(job))}</span></div>
       ${bar}
       <div class="s">${esc(job.backend || "")} - ${esc(job.kind || "job")} - ${esc(elapsed)}${esc(skipped)}
         ${reason ? `<br><span class="why">${esc(reason)}</span>` : ""}
+        ${covLine}
         ${job.error ? `<br><span class="why bad-text">${esc(String(job.error).slice(0, 180))}</span>` : ""}</div>
     </div>`;
   }).join("") : '<div class="muted">No jobs yet.</div>';

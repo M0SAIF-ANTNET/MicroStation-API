@@ -65,6 +65,7 @@ h3{margin:0 0 8px;font-size:15px;font-weight:600}
 .badge.partial{color:var(--warn);border-color:rgba(210,153,34,.45)}
 .item .s .why{color:var(--muted);font-style:italic}
 .item .s .bad-text{color:var(--bad);font-style:normal}
+.warn-text{color:var(--warn)}
 .stage{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg)}
 .toolbar{height:46px;display:flex;align-items:center;gap:12px;padding:0 14px;border-bottom:1px solid var(--line);background:var(--panel)}
 .tool-group{display:flex;align-items:center;gap:6px}

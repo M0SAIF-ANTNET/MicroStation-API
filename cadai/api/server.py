@@ -373,6 +373,7 @@ class Handler(BaseHTTPRequestHandler):
                              "sections": len(row.get("sections") or []),
                              "sections_skipped": len(row.get("sections_skipped") or []),
                              "progress": row.get("progress") or {},
+                             "coverage": row.get("coverage"),
                              "error": row.get("error")})
             self._json(200, {"jobs": jobs})
             return
@@ -487,7 +488,7 @@ class Handler(BaseHTTPRequestHandler):
                     f"{len(request.prompt)}). Nothing is trimmed: split it, or put the text in a folder and "
                     "run it as a project so each section gets its own call.")
             status = self.manager.submit_async(request, self.pool) if wants_async else self.manager.submit(request)
-            self._json(202 if wants_async else (200 if status["state"] in ("succeeded", "planned") else 422), status)
+            self._json(202 if wants_async else (200 if status["state"] in ("succeeded", "partial", "planned") else 422), status)
             return
         if path == "/api/knowledge/index":
             payload = self._read_json()
