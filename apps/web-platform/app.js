@@ -148,7 +148,7 @@ window.addEventListener("resize", fitView);
 document.querySelectorAll(".tab[data-tab]").forEach((button) => {
   button.addEventListener("click", () => {
     document.querySelectorAll(".tab[data-tab]").forEach((other) => other.classList.toggle("on", other === button));
-    ["draw", "section", "log"].forEach((name) => { $("pane-" + name).hidden = name !== button.dataset.tab; });
+    ["draw", "section", "log", "files"].forEach((name) => { $("pane-" + name).hidden = name !== button.dataset.tab; });
   });
 });
 function openTab(name) {
@@ -287,6 +287,9 @@ function renderJobs(list) {
     const covLine = cov ? `<br><span class="why${cov.not_drawn ? " bad-text" : ""}">items ${(cov.counts || {}).verified || 0}/${(cov.counts || {}).requested || 0} drawn` +
       (cov.not_drawn ? `: ${(cov.items || []).map((row) => `#${row.index}`).join(", ")} not drawn` : "") +
       `</span>` : "";
+    const intent = job.intent === "edit"
+      ? `<br><span class="why">edit of ${esc(job.edits || "an earlier job")}</span>`
+      : `<br><span class="why">new task</span>`;
     return `<div class="item ${state.job && state.job.job_id === job.job_id ? "on" : ""}" data-job="${esc(job.job_id)}">
       <div class="t"><span><span class="dot ${esc(jobBadge(job))}"></span> ${esc(job.title || job.job_id)}</span>
         <span class="badge ${esc(jobBadge(job))}">${esc(jobBadge(job))}</span></div>
@@ -294,11 +297,25 @@ function renderJobs(list) {
       <div class="s">${esc(job.backend || "")} - ${esc(job.kind || "job")} - ${esc(elapsed)}${esc(skipped)}
         ${reason ? `<br><span class="why">${esc(reason)}</span>` : ""}
         ${covLine}
+        ${intent}
         ${job.error ? `<br><span class="why bad-text">${esc(String(job.error).slice(0, 180))}</span>` : ""}</div>
+      <button class="ghost del" type="button" data-del="${esc(job.job_id)}">Delete</button>
     </div>`;
   }).join("") : '<div class="muted">No jobs yet.</div>';
   $("jobs").querySelectorAll("[data-job]").forEach((node) => {
     node.addEventListener("click", () => loadJob(node.dataset.job));
+  });
+  $("jobs").querySelectorAll("[data-del]").forEach((node) => {
+    node.addEventListener("click", async (event) => {
+      event.stopPropagation();
+      if (!window.confirm("Delete this task and its files?")) return;
+      try {
+        const result = await api(`/api/jobs/${encodeURIComponent(node.dataset.del)}`, { method: "DELETE" });
+        setStatus("status", result.reason || "Deleted.", "ok");
+        if (state.job && state.job.job_id === node.dataset.del) { state.job = null; renderStatusBar(); }
+        await loadJobs();
+      } catch (error) { setStatus("status", error.message, "error"); }
+    });
   });
 }
 async function loadJobs() {
@@ -864,9 +881,11 @@ $("ref-fetch-run").addEventListener("click", async () => {
 // -- single request, demo folders and folder projects ------------------
 function jobPayload(extra) {
   const timeout = Number($("model-timeout").value || state.timeout || 0);
+  const edit = $("edit-open") && $("edit-open").checked && state.job ? state.job.job_id : "";
   return {
     units: $("units").value, backend: $("backend").value, planner: $("planner").value,
-    model: $("model").value.trim(), timeout: Number.isFinite(timeout) ? Math.max(0, timeout) : 0, ...extra,
+    model: $("model").value.trim(), timeout: Number.isFinite(timeout) ? Math.max(0, timeout) : 0,
+    base_job_id: edit, ...extra,
   };
 }
 function describeQueued(status) {
@@ -956,41 +975,6 @@ $("timeout-apply").addEventListener("click", () => {
   setStatus("status", state.timeout ? `The next job uses a ${state.timeout}s model deadline.` :
     "The next job uses the configured deadline (planner.timeout).", "ok");
 });
-async function loadDemos() {
-  try {
-    const data = await api("/api/demo/projects");
-    state.demos = data.projects || [];
-    const select = $("demo-select");
-    select.innerHTML = state.demos.map((item) =>
-      `<option value="${esc(item.name)}">${esc(item.title)}</option>`).join("") || '<option value="">No demos</option>';
-    renderDemoMeta();
-    select.addEventListener("change", renderDemoMeta);
-  } catch (error) {
-    $("demo-meta").textContent = error.message;
-  }
-}
-function renderDemoMeta() {
-  const name = $("demo-select").value;
-  const item = state.demos.find((row) => row.name === name);
-  if (!item) { $("demo-meta").innerHTML = '<div class="muted">No demo folders.</div>'; return; }
-  $("demo-meta").innerHTML = `<div class="row"><span>Content</span><strong>${esc(item.content)}</strong></div>
-    <div class="row"><span>Checks</span><strong>${esc((item.expectations || []).map((e) => e.state).join(" / "))}</strong></div>
-    <div class="muted">${esc(item.description)}</div>`;
-}
-$("demo-run").addEventListener("click", async () => {
-  const name = $("demo-select").value;
-  if (!name) return;
-  setStatus("status", "Submitting the demo...");
-  try {
-    const status = await api("/api/demo/run?async=1", { method: "POST", body: JSON.stringify(
-      jobPayload({ project: name, dry_run: false })) });
-    setView("workspace");
-    setStatus("status", describeQueued(status));
-    await loadJobs();
-    const job = await pollJob(status.job_id);
-    setStatus("status", `Demo: ${job ? job.state : "unknown"}`, job && job.state === "failed" ? "warn" : "ok");
-  } catch (error) { setStatus("status", error.message, "error"); }
-});
 async function loadRoots() {
   try {
     const data = await api("/api/project/roots");
@@ -1015,13 +999,114 @@ async function loadLog(jobId) {
   } catch (error) { $("log").textContent = error.message; }
 }
 
+
+// -- folder explorer, routing preview and the archive path -------------
+async function loadTreeRoots() {
+  try {
+    const data = await api("/api/tree/roots");
+    const select = $("tree-root");
+    select.innerHTML = (data.roots || []).map((row) =>
+      `<option value="${esc(row.label)}">${esc(row.label)} - ${esc(row.path)}</option>`).join("")
+      || '<option value="">No approved folder yet</option>';
+    if ((data.roots || []).length) await loadTree("");
+    else $("tree").innerHTML = '<p class="muted">Approve a folder first: python3 -m cadai.cli approve-root --path <folder> --label <name></p>';
+  } catch (error) { $("tree-status").textContent = error.message; }
+}
+async function loadTree(path) {
+  const root = $("tree-root").value;
+  if (!root) return;
+  try {
+    const data = await api("/api/tree", { method: "POST", body: JSON.stringify({ root, path }) });
+    $("tree").innerHTML = "";
+    $("tree").appendChild(renderTreeLevel(data, path));
+    $("tree-status").textContent = `${(data.entries || []).length} entr${(data.entries || []).length === 1 ? "y" : "ies"} in ${path || root}`;
+  } catch (error) { $("tree-status").textContent = error.message; }
+}
+function renderTreeLevel(data, path) {
+  const list = document.createElement("ul");
+  list.className = "tree-level";
+  list.dataset.path = path || "";
+  if (path) {
+    const up = document.createElement("li");
+    up.className = "tree-up";
+    up.textContent = "..";
+    up.addEventListener("click", () => loadTree(path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ""));
+    list.appendChild(up);
+  }
+  (data.entries || []).forEach((entry) => {
+    const item = document.createElement("li");
+    item.className = "tree-item " + entry.type;
+    item.draggable = true;
+    item.dataset.path = entry.path;
+    // Plain markers: an emoji renders as an empty box in a headless font.
+    item.textContent = (entry.type === "folder" ? "\u25B8 " : "\u00B7 ") + entry.name;
+    item.addEventListener("dragstart", (event) => event.dataTransfer.setData("text/plain", entry.path));
+    if (entry.type === "folder") {
+      item.addEventListener("click", async () => {
+        const next = await api("/api/tree", { method: "POST", body: JSON.stringify({ root: $("tree-root").value, path: entry.path }) });
+        const child = renderTreeLevel(next, entry.path);
+        child.classList.add("tree-child");
+        if (item.nextSibling && item.nextSibling.classList && item.nextSibling.classList.contains("tree-child")) item.nextSibling.remove();
+        else item.after(child);
+      });
+      item.addEventListener("dragover", (event) => { event.preventDefault(); item.classList.add("drop"); });
+      item.addEventListener("dragleave", () => item.classList.remove("drop"));
+      item.addEventListener("drop", async (event) => {
+        event.preventDefault();
+        item.classList.remove("drop");
+        const from = event.dataTransfer.getData("text/plain");
+        if (!from) return;
+        try {
+          const result = await api("/api/tree/move", { method: "POST", body: JSON.stringify({ root: $("tree-root").value, from, to: entry.path }) });
+          $("tree-status").textContent = `moved ${result.from} to ${result.to}`;
+          await loadTree("");
+        } catch (error) { $("tree-status").textContent = error.message; }
+      });
+    }
+    list.appendChild(item);
+  });
+  return list;
+}
+$("tree-reload").addEventListener("click", () => loadTree(""));
+$("tree-root").addEventListener("change", () => loadTree(""));
+
+$("route-plan").addEventListener("click", async () => {
+  const prompt = $("prompt").value.trim();
+  if (!prompt) { $("route-report").textContent = "Write the request first."; return; }
+  try {
+    const data = await api("/api/plan", { method: "POST", body: JSON.stringify({ prompt, content: "company" }) });
+    if (!data.applicable) { $("route-report").innerHTML = '<div class="muted">This request has no numbered items to split; it goes to one engine.</div>'; return; }
+    $("route-report").innerHTML = `<div class="row"><span>Sub-tasks</span><strong>${data.subtasks}</strong></div>
+      <div class="row"><span>Routes</span><strong>${Object.entries(data.routes || {}).map(([k, v]) => `${k}: ${v}`).join(" - ")}</strong></div>` +
+      (data.items || []).map((row) => `<div class="muted">#${row.item} ${esc(row.id)} - ${esc(row.route)}: ${esc(row.reason)}</div>`).join("");
+  } catch (error) { $("route-report").textContent = error.message; }
+});
+
+async function loadArchive() {
+  try {
+    const data = await api("/api/company/archive");
+    $("archive-path").value = data.path || "";
+    $("history-state").textContent = data.configured
+      ? `${data.label}: ${data.path} - ${data.files_indexed || 0} file(s) indexed`
+      : "No archive folder set yet.";
+  } catch (error) { $("archive-status").textContent = error.message; }
+}
+$("archive-save").addEventListener("click", async () => {
+  try {
+    const data = await api("/api/company/archive", { method: "POST", body: JSON.stringify({ path: $("archive-path").value.trim() }) });
+    $("archive-status").textContent = data.configured ? `saved: ${data.path}` : "not set";
+    await loadHistory();
+  } catch (error) { $("archive-status").textContent = error.message; }
+});
+
 // -- init --------------------------------------------------------------
 (async function init() {
   await loadHealth();
   await loadProvider();
-  await loadDemos();
   await loadJobs();
   await loadRoots();
+  await loadTreeRoots();
+  await loadArchive();
   await loadHistory();
   await loadLibrary();
   renderSections();

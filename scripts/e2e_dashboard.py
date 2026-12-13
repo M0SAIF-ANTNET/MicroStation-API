@@ -141,7 +141,9 @@ def main() -> int:
         check("page direction is left to right", direction == "ltr", str(direction))
         check("ready-examples rail is gone", has_rail is False)
         check("no Arabic interface text on the page", arabic_ui is False)
-        check("demo folders still reachable", browser.evaluate("!!document.getElementById('demo-select')") is True)
+        check("the bundled demo fold is gone from the page",
+              browser.evaluate("!!document.getElementById('demo-select')") is False)
+        check("the folder explorer is on the page", browser.evaluate("!!document.getElementById('tree')") is True)
         # The first screen is the request form, not an empty viewer.
         check("the workspace is not shown before a run",
               browser.evaluate("getComputedStyle(document.querySelector('.stage')).display") == "none",

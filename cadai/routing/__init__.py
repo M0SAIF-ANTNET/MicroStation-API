@@ -157,3 +157,62 @@ __all__ = ["RouteContext", "decide", "summary", "REASONS", "LOCAL_OK", "ENGINE_U
            "LOCAL_PLANNING_FAILURE", "LOCAL_UNAVAILABLE", "LOCAL_TIMEOUT", "LOCAL_REFUSED", "MISSING_INPUT",
            "NOT_CONFIGURED", "CONTENT_PRIVATE", "APPROVAL_PENDING", "SENT", "SEND_FAILED",
            "NONE", "STOP", "RETRY_LOCAL", "NEEDS_INPUT", "OFFER_ONLINE"]
+
+
+# -- routing a sub-task by what it needs and what it may touch -------------
+
+ROUTE_DETERMINISTIC = "deterministic"
+ROUTE_LOCAL = "local_model"
+ROUTE_ONLINE = "online"
+ROUTE_BLOCKED = "blocked"
+
+
+def route_section(*, content: str, deterministic: bool, model_configured: bool,
+                  provider_configured: bool, needs_model: bool = True) -> dict:
+    """Which engine should draw this sub-task, and why.
+
+    The one rule that overrides everything else: company-classified content is
+    never routed to an online provider. That is decided here, in the routing
+    decision, so it is enforced on every path and shown when it blocks one - not
+    left to a document or to a later check.
+    """
+    content = (content or "company").strip().lower()
+    if deterministic and not needs_model:
+        return {"route": ROUTE_DETERMINISTIC, "routable": True,
+                "reason": "every item states its own geometry, so the requirement executor draws it with no model"}
+    if deterministic:
+        return {"route": ROUTE_DETERMINISTIC, "routable": True,
+                "reason": "the items state their own geometry; no model is needed"}
+    if content == "company":
+        return {"route": ROUTE_LOCAL, "routable": True, "blocked_online": True,
+                "reason": ("company content never leaves this machine, so the online route is refused here; "
+                           "the local model draws it")}
+    if provider_configured:
+        return {"route": ROUTE_ONLINE, "routable": True,
+                "reason": "public content, no numbers to draw locally, and a provider is configured"}
+    if model_configured:
+        return {"route": ROUTE_LOCAL, "routable": True,
+                "reason": "public content and a local model is configured; no provider key is set"}
+    return {"route": ROUTE_BLOCKED, "routable": False,
+            "reason": "no local model and no provider: this item cannot be drawn here"}
+
+
+def route_requirements(requirements, *, content: str, model_configured: bool,
+                       provider_configured: bool) -> dict:
+    """Split a request into sub-tasks and say which engine draws each."""
+    from ..requirements import build
+    _, unresolved = build(requirements)
+    blocked_ids = {id(req) for req in unresolved}
+    rows = []
+    for req in requirements:
+        drawable = id(req) not in blocked_ids
+        decision = route_section(content=content, deterministic=drawable,
+                                 model_configured=model_configured,
+                                 provider_configured=provider_configured,
+                                 needs_model=not drawable)
+        rows.append({"id": req.id, "item": req.index, "kind": req.kind, "text": req.text[:200],
+                     **decision})
+    counts: dict[str, int] = {}
+    for row in rows:
+        counts[row["route"]] = counts.get(row["route"], 0) + 1
+    return {"content": content, "subtasks": len(rows), "routes": counts, "items": rows}

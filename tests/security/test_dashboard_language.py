@@ -56,11 +56,16 @@ class DashboardLanguageTests(unittest.TestCase):
         missing = sorted(ids - declared)
         self.assertEqual(missing, [], f"the script uses ids the page does not define: {missing}")
 
-    def test_the_demo_rail_is_gone_and_the_demos_are_still_reachable(self):
+    def test_the_bundled_demo_fold_is_gone_from_the_page(self):
+        # He asked for the fold to go: the page offers his own folders and the
+        # requirement executor, not a list of bundled examples. The folders still
+        # ship and `cadai.cli demo` still runs them, for the tests that use them.
         html = (WEB / "index.html").read_text(encoding="utf-8")
+        script = (WEB / "app.js").read_text(encoding="utf-8")
         self.assertNotIn("demo-list", html)
-        self.assertIn("demo-select", html)
-        self.assertIn("Bundled demo projects", html)
+        self.assertNotIn("demo-select", html)
+        self.assertNotIn("Bundled demo projects", html)
+        self.assertNotIn("loadDemos", script)
 
     def test_the_export_control_offers_only_real_formats(self):
         html = (WEB / "index.html").read_text(encoding="utf-8")

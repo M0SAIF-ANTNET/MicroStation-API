@@ -48,7 +48,12 @@ class CompanyArchive:
         raw = self.config.get("retrieval.company") if hasattr(self.config, "get") else {}
         raw = dict(raw or {}) if isinstance(raw, dict) else {}
         limits = {**DEFAULT_LIMITS, **{key: int(raw.get(key) or 0) for key in DEFAULT_LIMITS if raw.get(key)}}
-        return {"label": str(raw.get("label") or "company archive"), "path": str(raw.get("path") or ""),
+        # A path set from the page is kept in the archive state file, so the
+        # engineer does not have to edit JSON by hand; the config still wins
+        # when it names one.
+        saved = str(self._state().get("path") or "") if hasattr(self, "state_path") else ""
+        return {"label": str(raw.get("label") or "company archive"),
+                "path": str(raw.get("path") or saved or ""),
                 "limits": limits}
 
     def _state(self) -> dict:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import threading
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -64,6 +65,11 @@ class JobRequest:
     # planner.timeout". Raising it is the remedy for a slow run, so it has to be
     # reachable from the page and from a job, not only from the config file.
     timeout: int = 0
+    # A request that continues an existing job says so; the card then shows
+    # "edit of ..." instead of "new", and the base job is recorded, not changed.
+    base_job_id: str = ""
+    # Higher runs first when several are waiting; the pool drains by priority.
+    priority: int = 0
 
     @staticmethod
     def coerce(raw: "JobRequest | Mapping[str, Any]") -> "JobRequest":
@@ -160,6 +166,28 @@ class JobManager:
         entries = sorted((path for path in self.jobs_root.iterdir() if path.is_dir()), reverse=True)
         return [status for status in (self.get(path.name) for path in entries[: max(1, int(limit))]) if status]
 
+    def delete(self, job_id: str) -> dict:
+        """Delete a job's folder and everything in it, on purpose and out loud."""
+        status = self.get(job_id)
+        if status is None:
+            return {"deleted": False, "job_id": job_id, "reason": "no such job"}
+        if status.get("state") in ("queued", "running"):
+            return {"deleted": False, "job_id": job_id,
+                    "reason": "this job is still running; cancel it first, then delete"}
+        job_dir = (self.jobs_root / job_id).resolve()
+        if self.jobs_root.resolve() not in job_dir.parents:
+            return {"deleted": False, "job_id": job_id, "reason": "that folder is not inside the jobs folder"}
+        removed = []
+        if job_dir.is_dir():
+            for path in sorted(job_dir.rglob("*"), reverse=True):
+                removed.append(path.name)
+            shutil.rmtree(job_dir)
+        self.log.event("job", "job deleted", job_id=job_id, files=len(removed),
+                       artifact=bool(status.get("artifact")))
+        return {"deleted": True, "job_id": job_id, "files_removed": len(removed),
+                "artifact_removed": bool(status.get("artifact")),
+                "reason": "the job folder and its artifact were deleted"}
+
     def artifact(self, job_id: str) -> Path | None:
         status = self.get(job_id)
         if not status or not status.get("artifact"):
@@ -222,6 +250,9 @@ class JobManager:
             "job_id": job_id,
             "state": "queued",
             "stage": "queued",
+            "intent": "edit" if request.base_job_id else "new",
+            "edits": request.base_job_id or None,
+            "priority": int(request.priority or 0),
             "queue": {"resource": self.resource_for(request), "state": "queued", "queued_at": started,
                       "reason": "queued"},
             "progress": {"percent": 0, "label": "queued", "ceiling": 95},
@@ -255,7 +286,8 @@ class JobManager:
         job_id, job_dir, status = self.create(request)
         pool.submit(job_id, lambda: self.run_job(job_id, job_dir, request, status),
                     resource=self.resource_for(request),
-                    on_start=lambda: self._mark_running(job_dir, status))
+                    on_start=lambda: self._mark_running(job_dir, status),
+                    priority=int(request.priority or 0))
         # The worker may start at once; the caller still gets the queued snapshot.
         return dict(status, state="queued", stage="queued", queue=dict(status.get("queue") or {}))
 

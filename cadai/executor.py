@@ -70,6 +70,7 @@ class JobPool:
         # until the work returns; cancelling a queued job frees it at once and
         # cancelling a running one sets the flag the job checks between stages.
         self._cancel: dict[str, threading.Event] = {}
+        self._priority: dict[str, int] = {}
         self._queues: dict[str, deque] = {name: deque() for name in self.limits}
         self._running: dict[str, list[str]] = {name: [] for name in self.limits}
         self._stop = False
@@ -83,7 +84,7 @@ class JobPool:
 
     # -- submission ----------------------------------------------------
     def submit(self, job_id: str, work: Callable[[], Any], *, resource: str = "local",
-               on_start: Callable[[], None] | None = None) -> dict:
+               on_start: Callable[[], None] | None = None, priority: int = 0) -> dict:
         resource = resource if resource in self._queues else "local"
         with self._cv:
             self._state[job_id] = {"job_id": job_id, "state": "queued", "resource": resource,
@@ -91,7 +92,14 @@ class JobPool:
                                    "position": 0, "queue_reason": ""}
             self._done[job_id] = threading.Event()
             self._cancel[job_id] = threading.Event()
-            self._queues[resource].append((job_id, work, on_start))
+            # Waiting work drains by priority, then by arrival: the app decides
+            # what it can get through, not just the order it was typed.
+            queue = list(self._queues[resource])
+            queue.append((job_id, work, on_start))
+            queue.sort(key=lambda row: -int((self._priority.get(row[0]) or 0)))
+            self._queues[resource].clear()
+            self._queues[resource].extend(queue)
+            self._priority[job_id] = int(priority or 0)
             self._relabel_locked()
             self._cv.notify_all()
         if self.log is not None:

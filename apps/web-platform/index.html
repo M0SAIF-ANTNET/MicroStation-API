@@ -69,6 +69,7 @@
       <button class="tab on" data-tab="draw" type="button">Draw</button>
       <button class="tab" data-tab="section" type="button">Section</button>
       <button class="tab" data-tab="log" type="button">Log</button>
+      <button class="tab" data-tab="files" type="button">Files</button>
     </div>
 
     <div class="pane" id="pane-draw">
@@ -119,6 +120,12 @@
           <div><label for="model-timeout">Model deadline (seconds, 0 = no deadline)</label><input id="model-timeout" type="number" min="0" max="86400" step="5" placeholder="0"></div>
           <div class="align-end"><button class="secondary" id="timeout-apply" type="button">Use for next job</button></div>
         </div>
+        <label class="check"><input id="edit-open" type="checkbox"> Edit the open job instead of starting a new one</label>
+        <div class="row2">
+          <div><button class="secondary" id="route-plan" type="button">Plan and route this request</button></div>
+          <div class="align-end"></div>
+        </div>
+        <div class="meta" id="route-report"></div>
         <p class="hint">A run has no deadline by default: it waits for the model however long the task takes. There is
           no timer to fail on. If you want to stop a run, use Cancel run next to its status; the slot is released and
           the card says whether an artifact was written. A deadline above 0 is optional and only for a run you want
@@ -126,16 +133,7 @@
         <div class="meta" id="model-report"></div>
       </details>
 
-      <details class="fold" id="demo-fold">
-        <summary>Bundled demo projects</summary>
-        <p class="hint">Six synthetic folders that ship with this build. They are read from the package only; no path is
-          accepted here.</p>
-        <div class="row2">
-          <div><label for="demo-select">Demo folder</label><select id="demo-select"></select></div>
-          <div class="align-end"><button class="secondary" id="demo-run" type="button">Run demo</button></div>
-        </div>
-        <div class="meta" id="demo-meta"></div>
-      </details>
+
     </div>
 
     <div class="pane" id="pane-section" hidden>
@@ -148,6 +146,16 @@
       </div>
     </div>
 
+    <div class="pane" id="pane-files" hidden>
+      <p class="muted">Approved folders only. Drag a file or folder onto another folder to move it; nothing outside
+        the approved roots is shown or touched.</p>
+      <div class="row2">
+        <div><label for="tree-root">Folder</label><select id="tree-root"></select></div>
+        <div class="align-end"><button class="secondary" id="tree-reload" type="button">Reload</button></div>
+      </div>
+      <div class="tree" id="tree"></div>
+      <p class="status" id="tree-status"></p>
+    </div>
     <div class="pane" id="pane-log" hidden>
       <pre id="log" class="log"></pre>
     </div>
@@ -185,6 +193,12 @@
     <p class="muted">Old project search reads one company location, read-only. The location is set in
       <code dir="ltr">retrieval.company.path</code> in the local config.</p>
     <div class="meta" id="history-state"></div>
+    <label for="archive-path">Company archive folder</label>
+    <div class="row2">
+      <div><input id="archive-path" dir="ltr" placeholder="/mnt/company/old-projects"></div>
+      <div class="align-end"><button class="secondary" id="archive-save" type="button">Save path</button></div>
+    </div>
+    <p class="status" id="archive-status"></p>
     <div class="actions"><button id="history-refresh" class="secondary" type="button">Refresh index</button></div>
     <p class="status" id="history-status"></p>
     <label for="history-query">Search the archive</label>

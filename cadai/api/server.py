@@ -195,9 +195,30 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_OPTIONS(self) -> None:  # noqa: N802
         self.send_response(405)
-        self.send_header("Allow", "GET, HEAD, POST")
+        self.send_header("Allow", "GET, HEAD, POST, DELETE")
         self.send_header("Content-Length", "0")
         self.end_headers()
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        path = unquote(urlsplit(self.path).path)
+        try:
+            self._check_host()
+            if not path.startswith("/api/"):
+                raise ApiError("not found", 404)
+            if not self._authorised():
+                raise ApiError("missing or wrong X-Cadai-Token", 401)
+            self._check_origin()
+            self._check_csrf(path)
+            if path.startswith("/api/jobs/"):
+                job_id = path[len("/api/jobs/"):].strip("/")
+                result = self.manager.delete(job_id)
+                self._json(200 if result.get("deleted") else 409, result)
+                return
+            raise ApiError("not found", 404)
+        except ApiError as exc:
+            self._json(exc.status, {"error": str(exc)})
+        except Exception as exc:  # pragma: no cover - defensive
+            self._json(500, {"error": f"internal error: {exc}"})
 
     def do_POST(self) -> None:  # noqa: N802
         path = unquote(urlsplit(self.path).path)
@@ -339,6 +360,14 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- GET -----------------------------------------------------------
     def _api_get(self, path: str, query: dict) -> None:
+        # Read-only routes live in the POST dispatcher below for historical
+        # reasons; serve them here too, so a GET gets a GET.
+        if path in ("/api/tree/roots", "/api/db/status", "/api/v8i"):
+            return self._api_post(path, query)
+        if path == "/api/company/archive" and not self.headers.get("Content-Length"):
+            from ..history import CompanyArchive
+            self._json(200, CompanyArchive(self.manager.config, store=None).status())
+            return
         if path == "/api/health":
             online = self.online.state()
             self._json(200, {"status": "ok", "version": __version__, "network": guard_status(),
@@ -449,6 +478,66 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/library":
             self._json(200, self.references.listing())
             return
+        if path == "/api/plan":
+            payload = self._read_json()
+            from ..requirements import extract
+            from ..routing import route_requirements
+            prompt = str(payload.get("prompt") or "")
+            requirements = extract(prompt)
+            state = self.online.state() if hasattr(self, "online") else {}
+            provider = bool(state.get("configured") or state.get("provider"))
+            routes = route_requirements(requirements,
+                                        content=str(payload.get("content") or "company"),
+                                        model_configured=bool(self.manager.config.get("project.model") or True),
+                                        provider_configured=provider)
+            self._json(200, {"applicable": bool(requirements), **routes})
+            return
+        if path == "/api/tree":
+            from .. import files as tree_files
+            payload = self._read_json()
+            try:
+                report = tree_files.tree(self.manager.config, str(payload.get("root") or ""),
+                                         str(payload.get("path") or ""))
+            except tree_files.FileError as exc:
+                self._json(422, {"ok": False, "error": str(exc)})
+                return
+            self._json(200, {"ok": True, **report})
+            return
+        if path == "/api/tree/move":
+            from .. import files as tree_files
+            payload = self._read_json()
+            try:
+                result = tree_files.move(self.manager.config, str(payload.get("root") or ""),
+                                         str(payload.get("from") or ""), str(payload.get("to") or ""))
+            except (tree_files.FileError, OSError) as exc:
+                self._json(422, {"ok": False, "error": str(exc)})
+                return
+            self._json(200, {"ok": True, **result})
+            return
+        if path == "/api/company/archive":
+            from ..history import CompanyArchive
+            payload = self._read_json()
+            candidate = str(payload.get("path") or "").strip()
+            archive = CompanyArchive(self.manager.config, store=None)
+            if candidate:
+                folder = Path(candidate).expanduser()
+                if not folder.is_dir():
+                    self._json(422, {"ok": False, "error": f"{folder} is not a folder on this machine"})
+                    return
+                approved = [Path(str(row.get("path"))).expanduser().resolve()
+                            for row in (self.manager.config.get("intake.roots") or [])
+                            if isinstance(row, dict) and row.get("path")]
+                resolved = folder.resolve()
+                if approved and not any(resolved == root or root in resolved.parents for root in approved):
+                    self._json(422, {"ok": False,
+                                     "error": "that folder is not inside an approved intake root; approve it first "
+                                              "so nothing outside the approved folders is read"})
+                    return
+                state = archive._state()
+                state["path"] = str(resolved)
+                archive._save_state(state)
+            self._json(200, {"ok": True, **archive.status()})
+            return
         if path == "/api/db/test":
             from .. import db as company_db
             report = company_db.test(self.manager.config)
@@ -489,6 +578,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- POST ----------------------------------------------------------
     def _api_post(self, path: str, query: dict) -> None:
+        if path in ("/api/plan", "/api/tree", "/api/tree/move", "/api/db/test", "/api/db/query",
+                    "/api/company/archive"):
+            return self._api_get(path, query)
         wants_async = (query.get("async") or ["0"])[0] in ("1", "true", "yes")
         if path == "/api/jobs":
             payload = self._read_json()
@@ -505,6 +597,14 @@ class Handler(BaseHTTPRequestHandler):
                     "run it as a project so each section gets its own call.")
             status = self.manager.submit_async(request, self.pool) if wants_async else self.manager.submit(request)
             self._json(202 if wants_async else (200 if status["state"] in ("succeeded", "partial", "planned") else 422), status)
+            return
+        if path == "/api/tree/roots":
+            from .. import files as tree_files
+            self._json(200, {"roots": tree_files.roots(self.manager.config)})
+            return
+        if path == "/api/company/archive":
+            from ..history import CompanyArchive
+            self._json(200, CompanyArchive(self.manager.config, store=None).status())
             return
         if path == "/api/db/status":
             from .. import db as company_db
