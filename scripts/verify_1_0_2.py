@@ -57,11 +57,23 @@ GATE_FAIL = """Sheet A1, all mm:
 4) circle r 40 at (500,300)
 """
 
-STRUCTURE = {"nodes": [{"id": "n1", "label": "PUMP P-1", "tag": "P-1"},
-                       {"id": "n2", "label": "VALVE", "tag": "XV-1"},
-                       {"id": "n3", "label": "HEADER"}],
-             "links": [{"from": "n1", "to": "n2", "label": "suction"},
-                       {"from": "n2", "to": "n3"}]}
+STRUCTURE = {"nodes": [{"id": f"n{index}", "label": label} for index, label in enumerate(
+    ["SUCTION LINE", "ISOLATING VALVE XV-1", "PUMP P-1", "ISOLATING VALVE XV-2", "PUMP P-2",
+     "ISOLATING VALVE XV-3", "NON RETURN VALVE NRV-1", "NON RETURN VALVE NRV-2",
+     "COMMON DISCHARGE HEADER", "ROOM WALLS", "DOOR", "LEGEND"], start=1)],
+    "links": [{"from": "n1", "to": "n2"}, {"from": "n2", "to": "n3"}, {"from": "n3", "to": "n4"},
+              {"from": "n4", "to": "n9"}, {"from": "n5", "to": "n6"}, {"from": "n5", "to": "n7"},
+              {"from": "n7", "to": "n9"}, {"from": "n3", "to": "n8"}, {"from": "n8", "to": "n9"},
+              {"from": "n10", "to": "n11"}, {"from": "n9", "to": "n12"}]}
+
+BRIEF = (ROOT / "tests" / "fixtures" / "prompts" / "substation-brief-ar.txt").read_text(encoding="utf-8")
+
+PARTIAL_PROMPT = """Sheet A1, all mm:
+1) border rectangle at (0,0) size 841x594
+2) draw a schematic of the pump house with two pumps and a header
+3) draw a plan view of the room with a door on the south wall
+4) add a legend box explaining the symbols used
+"""
 
 RESULTS: list[tuple[str, bool, str]] = []
 
@@ -74,6 +86,7 @@ def record(name: str, ok: bool, detail: str = "") -> None:
 class Stub(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     delay = 0.05
+    fail_after = None
     calls: list[str] = []
 
     def log_message(self, *args):
@@ -88,6 +101,14 @@ class Stub(BaseHTTPRequestHandler):
         tag = str(payload.get("model") or "")
         Stub.calls.append(tag)
         time.sleep(Stub.delay)
+        if Stub.fail_after is not None and len(Stub.calls) > Stub.fail_after:
+            body = json.dumps({"message": {"role": "assistant", "content": "I cannot draw that."}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         body = json.dumps({"model": tag,
                            "message": {"role": "assistant", "content": json.dumps(STRUCTURE)},
                            "done": True}).encode()
@@ -513,6 +534,44 @@ def case_feedback(browser, out: Path) -> None:
            f"text heights {heights}")
 
 
+def case_brief(browser, out: Path) -> None:
+    Stub.calls.clear()
+    Stub.fail_after = None
+    started = time.time()
+    job_id = start_job(browser, BRIEF)
+    job = wait_finished(browser, job_id, timeout=90)
+    elapsed = time.time() - started
+    rows = subtask_rows(browser, job["job_id"])
+    values = browser.evaluate(
+        "[...document.querySelectorAll('#canvas-inner svg text')].map(n => n.textContent)")
+    browser.screenshot(str(out / "10-brief-one-drawing.png"))
+    record("10 a prose brief is one drawing, with the sheet's own blocks drawn by code",
+           job["state"] == "succeeded" and len(rows) == 1 and len(Stub.calls) == 1 and elapsed < 45
+           and all(any(v == want for v in values) for want in ("NOTES:", "N", "UNIT: mm")),
+           f"{elapsed:.1f}s, state {job['state']}, rows {len(rows)}, model calls {len(Stub.calls)}, "
+           f"furniture {[v for v in values if v in ('NOTES:', 'N', 'UNIT: mm')]}")
+
+
+def case_partial(browser, out: Path) -> None:
+    Stub.calls.clear()
+    Stub.fail_after = 1  # the first model item answers, the rest do not
+    try:
+        job_id = start_job(browser, PARTIAL_PROMPT)
+        job = wait_finished(browser, job_id, timeout=90)
+        rows = subtask_rows(browser, job["job_id"])
+        artifact = (job.get("artifact") or {}).get("name") or ""
+        browser.screenshot(str(out / "11-partial-sheet.png"))
+        record("11 a job that draws some items writes a partial sheet and names the rest",
+               job["state"] == "partial" and artifact.endswith("-partial.svg")
+               and sum("no model" in row.lower() for row in rows) == 1
+               and sum("local model" in row.lower() for row in rows) == 3
+               and job.get("progress", {}).get("label", "").startswith("partial sheet written"),
+               f"state {job['state']}, artifact {artifact!r}, rows {len(rows)}, "
+               f"progress {job.get('progress', {}).get('label')!r}")
+    finally:
+        Stub.fail_after = None
+
+
 def main() -> int:
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "/downloads/shots/1.0.2")
     only = {name.strip().lower() for name in sys.argv[2:] if name.strip()}
@@ -535,6 +594,7 @@ def main() -> int:
             browser.goto(base + "/")
             browser.wait_for("document.getElementById('ref-limits').textContent.length > 0", timeout=30)
             for name, case in (("mixed", case_mixed), ("numbered", case_numbered), ("prose", case_prose),
+                               ("brief", case_brief), ("partial", case_partial),
                                ("gate", case_gate), ("cancel", case_cancel), ("revision", case_revision),
                                ("two tags", case_two_tags), ("viewer", case_viewer),
                                ("feedback", case_feedback)):

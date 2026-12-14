@@ -1,0 +1,12 @@
+Mixed test sheet, A1, all mm:
+
+1) border rectangle at (0,0) size 841x594
+2) title block 250x60 at (575,10), text "MIXED TEST SHEET" height 8 at (580,50), "DWG MIX-001" height 5 at (580,34), "REV A" height 5 at (580,20)
+3) sheet title "PUMP HOUSE - LAYOUT AND SCHEMATIC" height 10 at (20,558)
+4) unit card: rectangle 80x40 at (700,520) with text "UNIT: mm" height 5 at (705,545)
+5) north arrow: line from (800,520) to (800,560) and text "N" height 6 at (797,568)
+6) dimension line from (0,4) to (841,4) with text "841" height 5 at (400,12)
+7) notes: "NOTES:" height 6 at (20,150), "1. ALL DIMENSIONS IN mm" height 4 at (20,138), "2. DO NOT SCALE DRAWING" height 4 at (20,128)
+8) draw a schematic of a pump house: a suction line entering from the left, two pumps side by side, an isolating valve on each side of each pump, a common discharge header running to the right, and a non-return valve on each pump outlet. Label the pumps P-1 and P-2.
+9) draw a small plan view of the pump house room: four walls, a door on the south wall, and the two pumps inside it. Label the room "PUMP ROOM".
+10) add a legend box in the middle right area explaining the symbols used: pump, valve, non-return valve.

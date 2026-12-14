@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Mapping
 from uuid import uuid4
 
-from .backends import BackendError, RenderContext, build_backend
+from .backends import Artifact, BackendError, RenderContext, build_backend
 from .geometry import bbox, compile_spec, counts
 from .knowledge import RuleReport, apply_rules, load_rules
 from .learned import LearnedRules
@@ -703,15 +703,30 @@ class JobManager:
             if step_total:
                 not_drawn = max(not_drawn, step_failed)
                 status["items"] = {"total": step_total, "drawn": step_drawn, "failed": step_failed}
+            partial = bool(not_drawn)
+            if partial:
+                # The sheet is written and kept, and its file name says what it
+                # is: a partial drawing is worth more than no drawing, as long
+                # as nobody mistakes it for the finished sheet.
+                name = artifact.path.name
+                stem, dot, suffix = name.rpartition(".")
+                partial_name = f"{stem}-partial.{suffix}" if dot else f"{name}-partial"
+                target = job_dir / partial_name
+                shutil.copy2(artifact.path, target)
+                artifact = Artifact(path=target, kind=artifact.kind, mime=artifact.mime,
+                                    details=artifact.details)
+                status["artifact"]["name"] = partial_name
+                status["artifact"]["partial"] = True
             if step_total:
-                label = (f"artifact written, {step_drawn} of {step_total} items drawn"
-                         if not step_failed else
-                         f"artifact written, {step_drawn} of {step_total} items drawn, {step_failed} failed")
+                label = (f"partial sheet written, {step_drawn} of {step_total} items drawn"
+                         if partial else
+                         f"artifact written, {step_drawn} of {step_total} items drawn")
             else:
-                label = "artifact written" if not not_drawn else (
-                    f"artifact written, {not_drawn} requested item(s) not drawn")
+                label = ("partial sheet written" if partial else "artifact written") + (
+                    "" if not not_drawn else f", {not_drawn} requested item(s) not drawn")
             status["progress"] = {"percent": 100, "label": label, "ceiling": 100, "verified": True}
-            status["state"] = "partial" if not_drawn else "succeeded"
+            status["state"] = "partial" if partial else "succeeded"
+            status["partial"] = partial
             status["stage"] = "done"
             status["finished_at"] = _now()
             self._write_steps(job_dir, status, requirement_rows)

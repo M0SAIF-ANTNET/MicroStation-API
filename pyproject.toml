@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cadai"
-version = "1.0.2"
+version = "1.0.3"
 description = "Offline prompt-to-CAD pipeline: engineers describe a drawing or point at an approved folder, validated sections are composed into one drawing and rendered to DGN/DXF/SVG."
 requires-python = ">=3.10"
 dependencies = []

@@ -255,8 +255,8 @@ function renderStatusBar() {
   if (queue.state) bits.push(`queue: ${queue.state} on ${queue.resource || "local"}`);
   if (job.state === "queued") bits.push("waiting; no percentage until it starts");
   else if (progress.percent !== undefined) {
-    bits.push(`${progress.percent}%${progress.total ? ` (${progress.done}/${progress.total} sections)` : ""}` +
-      `${progress.verified ? " - artifact written" : ""}`);
+    bits.push(`${progress.percent}%${progress.label ? ` - ${progress.label}` : ""}` +
+      `${progress.total ? ` (${progress.done}/${progress.total})` : ""}`);
   }
   if (queue.queue_reason && job.state === "queued") bits.push(queue.queue_reason);
   $("st-queue").textContent = bits.join(" - ");
@@ -388,8 +388,8 @@ function renderJobs(list) {
       ? '<div class="bar-track queued"><span>waiting</span></div>'
       : (progress.percent === undefined ? ""
         : `<div class="bar-track"><i style="width:${Math.max(0, Math.min(100, progress.percent))}%"></i>
-           <span>${progress.percent}%${progress.total ? ` - ${progress.done}/${progress.total} sections` : ""}
-           ${progress.verified ? " - artifact written" : ""}</span></div>`);
+           <span>${progress.percent}%${progress.label ? ` - ${esc(progress.label)}` : ""}
+           ${progress.total ? ` (${progress.done}/${progress.total})` : ""}</span></div>`);
     const skipped = job.sections_skipped ? ` - ${job.sections_skipped} section(s) not run` : "";
     const cov = job.coverage && job.coverage.applicable ? job.coverage : null;
     const counts = job.items || null;

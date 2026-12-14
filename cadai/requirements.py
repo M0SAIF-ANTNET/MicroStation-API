@@ -70,6 +70,23 @@ POLYLINE = re.compile(r"\bfrom\s*\(\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d
                       r"(-?\d+(?:\.\d+)?)\s*\))?", re.I)
 LINE = re.compile(r"\bline\b[^()]*?\(\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*\)\s*to\s*"
                   r"\(\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*\)", re.I)
+# The same statements without the brackets, which is how they are often typed:
+# "line from 10,20 to 100,120", "rectangle at 10,20 size 100x50", "circle
+# radius 25 at (100,100)". An item that states its own numbers is not prose just
+# because it left the brackets out.
+POINT_BARE = r"(?<![\d.])(-?\d+(?:\.\d+)?)\s*[,;\u060c]\s*(-?\d+(?:\.\d+)?)(?![\d.])"
+RECT_AT_BARE = re.compile(r"(?:rect(?:angle)?\s+)?(\d+(?:\.\d+)?)\s*[x\u00d7]\s*(\d+(?:\.\d+)?)\s*"
+                          r"(?:mm\s*)?at\s+" + POINT_BARE, re.I)
+RECT_POINT_SIZE = re.compile(r"at\s*\(\s*(-?\d+(?:\.\d+)?)\s*[,;\u060c]\s*(-?\d+(?:\.\d+)?)\s*\)"
+                             r"\s*,?\s*(?:size\s*)?(\d+(?:\.\d+)?)\s*[x\u00d7]\s*(\d+(?:\.\d+)?)", re.I)
+LINE_BARE = re.compile(r"\bline\b[^()]*?\bfrom\s+" + POINT_BARE + r"\s*to\s+" + POINT_BARE, re.I)
+LINE_DASH = re.compile(r"\bline\b[^()]*?\(\s*(-?\d+(?:\.\d+)?)\s*[,;\u060c]\s*(-?\d+(?:\.\d+)?)\s*\)"
+                       r"\s*[-\u2013\u2014]\s*\(\s*(-?\d+(?:\.\d+)?)\s*[,;\u060c]\s*"
+                       r"(-?\d+(?:\.\d+)?)\s*\)", re.I)
+CIRCLE_RADIUS_AT = re.compile(r"\bcircle\b[^()]*?\bradius\s*=?\s*(\d+(?:\.\d+)?)[^()]*?\bat\s*"
+                              r"\(\s*(-?\d+(?:\.\d+)?)\s*[,;\u060c]\s*(-?\d+(?:\.\d+)?)\s*\)", re.I)
+CIRCLE_AT_R = re.compile(r"\bcircle\b[^()]*?\bat\s*\(\s*(-?\d+(?:\.\d+)?)\s*[,;\u060c]\s*"
+                         r"(-?\d+(?:\.\d+)?)\s*\)[^.]*?\br\s*=?\s*(\d+(?:\.\d+)?)", re.I)
 TEXT_LINES = re.compile(r"\b(\d+|one|two|three|four|five|six)\s+lines?\s+of\s+text"
                         r"(?:\s+height\s*=?\s*(\d+(?:\.\d+)?))?(?:\s+below\s+it)?"
                         r"(?:\s+at\s+(\d+(?:\.\d+)?)\s*mm\s*(?:spacing|apart))?", re.I)
@@ -248,6 +265,30 @@ def _parse_item(index: int, text: str, so_far: Sequence[Requirement]) -> list[Re
                      "x2": float(groups[2]), "y2": float(groups[3])})
         cut(match)
 
+    for match in LINE_DASH.finditer(work):
+        groups = match.groups()
+        add("line", {"x1": float(groups[0]), "y1": float(groups[1]),
+                     "x2": float(groups[2]), "y2": float(groups[3])})
+        cut(match)
+
+    for match in LINE_BARE.finditer(work):
+        groups = match.groups()
+        add("line", {"x1": float(groups[0]), "y1": float(groups[1]),
+                     "x2": float(groups[2]), "y2": float(groups[3])})
+        cut(match)
+
+    for match in CIRCLE_RADIUS_AT.finditer(work):
+        radius, x, y = match.groups()
+        add("circles", {"radius": float(radius), "count": 1,
+                        "centres": [[float(x), float(y)]]})
+        cut(match)
+
+    for match in CIRCLE_AT_R.finditer(work):
+        x, y, radius = match.groups()
+        add("circles", {"radius": float(radius), "count": 1,
+                        "centres": [[float(x), float(y)]]})
+        cut(match)
+
     for match in POLYLINE.finditer(work):
         groups = match.groups()
         points = [[float(groups[i]), float(groups[i + 1])] for i in range(0, len(groups), 2)
@@ -266,6 +307,16 @@ def _parse_item(index: int, text: str, so_far: Sequence[Requirement]) -> list[Re
             add("rectangle", {"x": x, "y": y, "width": width, "height": height})
             cut(match)
 
+    for match in RECT_POINT_SIZE.finditer(work):
+        x, y, width, height = (float(value) for value in match.groups()[:4])
+        add("rectangle", {"x": x, "y": y, "width": width, "height": height})
+        cut(match)
+
+    for match in RECT_AT_BARE.finditer(work):
+        width, height, x, y = (float(value) for value in match.groups()[:4])
+        add("rectangle", {"x": x, "y": y, "width": width, "height": height})
+        cut(match)
+
     for match in TAIL.finditer(work):
         previous = _last(found, "line", "polyline")
         x, y = float(match.group(1)), float(match.group(2))
@@ -277,9 +328,9 @@ def _parse_item(index: int, text: str, so_far: Sequence[Requirement]) -> list[Re
             cut(match)
 
     if not found:
-        add("unparsed", {})
+        add("unparsed", {"remaining": " ".join(work.split())[:200]})
     elif re.search(r'[()"“”]|\d\s*[x×]\s*\d|\b(?:arc|ellipse|spline|hatch|fillet|chamfer)\b', work, re.I):
-        add("unparsed", {"remaining": " ".join(work.split())})
+        add("unparsed", {"remaining": " ".join(work.split())[:200]})
     return found
 
 

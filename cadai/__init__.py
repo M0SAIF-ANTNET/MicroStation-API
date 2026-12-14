@@ -8,5 +8,5 @@ Only the standard library is used, so an air-gapped Windows machine with
 MicroStation V8i needs nothing beyond Python 3.10+.
 """
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"
 SPEC_VERSION = 1

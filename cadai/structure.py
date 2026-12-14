@@ -25,6 +25,8 @@ from .planner.base import PlannerError
 MAX_NODES = 24
 MAX_LABEL = 28
 BOX_HEIGHT = 58.0
+MAX_BOX_WIDTH = 150.0
+MAX_BOX_HEIGHT = 90.0
 MIN_BOX_WIDTH = 46.0
 GAP = 26.0
 ARROW = 6.0
@@ -140,6 +142,45 @@ def _order(nodes: Sequence[Mapping[str, Any]], links: Sequence[Mapping[str, Any]
     return order
 
 
+def fit_label(value: str, width: float, height: float = LABEL_HEIGHT) -> tuple[list[str], float]:
+    """The label as one or two lines that fit the box, at a size that fits it.
+
+    A long name in a narrow box used to be drawn at a fixed 6 mm and spill over
+    its neighbours; twelve of those on one sheet read as "12 labels drawn on top
+    of each other" and the whole drawing was rejected. The text is sized to the
+    box and split at a space before it is ever allowed to overflow.
+    """
+    text = " ".join(str(value or "").split()) or "-"
+    best: tuple[list[str], float] | None = None
+    for lines in (1, 2):
+        chunks = _split(text, lines)
+        widest = max(len(chunk) for chunk in chunks)
+        size = min(height, width / max(1e-6, 0.62 * widest))
+        if size >= 2.5:
+            return chunks, round(size, 2)
+        if best is None or size > best[1]:
+            best = (chunks, size)
+    chunks, size = best or ([text[:8]], 2.5)
+    # Nothing fits: cut the text rather than let it run over the next box.
+    room = max(4, int(width / (0.62 * 2.5)))
+    return [chunk[:room] for chunk in chunks], 2.5
+
+
+def _split(text: str, lines: int) -> list[str]:
+    if lines == 1:
+        return [text]
+    words = text.split()
+    if len(words) < 2:
+        return [text]
+    best, best_gap = None, None
+    for cut in range(1, len(words)):
+        left, right = " ".join(words[:cut]), " ".join(words[cut:])
+        gap = abs(len(left) - len(right))
+        if best_gap is None or gap < best_gap:
+            best, best_gap = [left, right], gap
+    return best or [text]
+
+
 def layout(structure: Mapping[str, Any], region: tuple[float, float, float, float],
            *, title: str = "") -> list[dict]:
     """Place the structure inside the region: boxes, labels, routed connections."""
@@ -151,11 +192,13 @@ def layout(structure: Mapping[str, Any], region: tuple[float, float, float, floa
     width, height = x1 - x0, y1 - y0
     if width < MIN_BOX_WIDTH or height < BOX_HEIGHT:
         raise StructureError("the area reserved for this item is too small to lay out")
-    per_row = 1 if len(nodes) == 1 else min(5, max(2, int((width + GAP) // (MIN_BOX_WIDTH + GAP))))
+    per_row = 1 if len(nodes) == 1 else min(6, max(2, int((width + GAP) // (MIN_BOX_WIDTH + GAP))))
     per_row = min(per_row, len(nodes))
     rows = (len(nodes) + per_row - 1) // per_row
-    box_width = min(110.0, (width - GAP * (per_row - 1)) / per_row)
-    box_height = min(BOX_HEIGHT, (height - GAP * (rows - 1)) / rows)
+    # A region that was allocated because the item asks for a real drawing has
+    # the room for real boxes; a small one keeps the small box.
+    box_width = min(MAX_BOX_WIDTH, (width - GAP * (per_row - 1)) / per_row)
+    box_height = min(MAX_BOX_HEIGHT, (height - GAP * (rows - 1)) / rows)
     if box_width < MIN_BOX_WIDTH or box_height < 24:
         raise StructureError("the area reserved for this item is too small for its elements")
 
@@ -163,7 +206,10 @@ def layout(structure: Mapping[str, Any], region: tuple[float, float, float, floa
     by_id = {node["id"]: node for node in nodes}
     boxes: dict[str, tuple[float, float, float, float]] = {}
     operations: list[dict] = []
-    top = y1
+    # Centre the block in the area it was given: a diagram pinned to the top of a
+    # tall area leaves a band of empty sheet under it and reads as unbalanced.
+    used = rows * box_height + (rows - 1) * GAP
+    top = y1 - max(0.0, (height - used) / 2)
     for index, identifier in enumerate(order):
         row, column = divmod(index, per_row)
         x = x0 + column * (box_width + GAP)
@@ -172,12 +218,22 @@ def layout(structure: Mapping[str, Any], region: tuple[float, float, float, floa
         node = by_id[identifier]
         operations.append({"op": "rectangle", "x": round(x, 3), "y": round(y, 3),
                            "width": round(box_width, 3), "height": round(box_height, 3)})
-        label_height = LABEL_HEIGHT if box_height >= 40 else 4.5
-        operations.append({"op": "text", "value": node["label"], "height": label_height,
-                           "x": round(x + 6, 3), "y": round(y + box_height * 0.62, 3)})
+        lines, label_height = fit_label(node["label"], box_width - 8)
+        base = y + box_height * 0.62
+        for number, text in enumerate(lines):
+            operations.append({"op": "text", "value": text, "height": label_height,
+                               "x": round(x + 4, 3),
+                               "y": round(base - number * label_height * 1.25, 3)})
         if node.get("tag"):
-            operations.append({"op": "text", "value": node["tag"], "height": TAG_HEIGHT,
-                               "x": round(x + 6, 3), "y": round(y + box_height * 0.34, 3)})
+            tag_lines, tag_height = fit_label(node["tag"], box_width - 8, TAG_HEIGHT)
+            operations.append({"op": "text", "value": tag_lines[0], "height": tag_height,
+                               "x": round(x + 4, 3), "y": round(y + box_height * 0.28, 3)})
+
+    def segment(x1: float, y1: float, x2: float, y2: float) -> None:
+        if abs(x2 - x1) < 1e-6 and abs(y2 - y1) < 1e-6:
+            return  # two boxes that already touch need no connector between them
+        operations.append({"op": "line", "x1": round(x1, 3), "y1": round(y1, 3),
+                           "x2": round(x2, 3), "y2": round(y2, 3)})
 
     for link in links:
         source, target = boxes[link["from"]], boxes[link["to"]]
@@ -186,8 +242,7 @@ def layout(structure: Mapping[str, Any], region: tuple[float, float, float, floa
         # edge, so the tip is kept a full arrowhead inside the region.
         finish = (max(target[0], x0 + ARROW + 1), (target[1] + target[3]) / 2)
         if abs(start[1] - finish[1]) < 1e-6 and finish[0] > start[0]:
-            operations.append({"op": "line", "x1": round(start[0], 3), "y1": round(start[1], 3),
-                               "x2": round(finish[0] - ARROW, 3), "y2": round(finish[1], 3)})
+            segment(start[0], start[1], finish[0] - ARROW, finish[1])
         else:
             # Out of the source, across a channel between the rows, into the target.
             # The channel has to stay on the page: a box at the right edge routes
@@ -198,18 +253,11 @@ def layout(structure: Mapping[str, Any], region: tuple[float, float, float, floa
             else:
                 channel = max(x0 + 1, source[0] - GAP / 2)
                 exit_point = (source[0], (source[1] + source[3]) / 2)
-            operations.append({"op": "line", "x1": round(exit_point[0], 3), "y1": round(exit_point[1], 3),
-                               "x2": round(channel, 3), "y2": round(exit_point[1], 3)})
-            operations.append({"op": "line", "x1": round(channel, 3), "y1": round(start[1], 3),
-                               "x2": round(channel, 3), "y2": round(finish[1], 3)})
-            operations.append({"op": "line", "x1": round(channel, 3), "y1": round(finish[1], 3),
-                               "x2": round(finish[0] - ARROW, 3), "y2": round(finish[1], 3)})
-        operations.append({"op": "line", "x1": round(finish[0] - ARROW, 3),
-                           "y1": round(finish[1] + ARROW * 0.7, 3),
-                           "x2": round(finish[0], 3), "y2": round(finish[1], 3)})
-        operations.append({"op": "line", "x1": round(finish[0] - ARROW, 3),
-                           "y1": round(finish[1] - ARROW * 0.7, 3),
-                           "x2": round(finish[0], 3), "y2": round(finish[1], 3)})
+            segment(exit_point[0], exit_point[1], channel, exit_point[1])
+            segment(channel, start[1], channel, finish[1])
+            segment(channel, finish[1], finish[0] - ARROW, finish[1])
+        segment(finish[0] - ARROW, finish[1] + ARROW * 0.7, finish[0], finish[1])
+        segment(finish[0] - ARROW, finish[1] - ARROW * 0.7, finish[0], finish[1])
         if link.get("label"):
             operations.append({"op": "text", "value": link["label"], "height": TAG_HEIGHT,
                                "x": round((start[0] + finish[0]) / 2 - 10, 3),

@@ -162,25 +162,47 @@ class AutoTest(unittest.TestCase):
         self.assertTrue(nonsense([{"kind": "rectangle", "x": 0, "y": 0, "width": 2000, "height": 40}], page))
         self.assertEqual(nonsense([{"kind": "line", "x1": 10, "y1": 10, "x2": 200, "y2": 10}], page), [])
 
-    def test_a_job_with_most_items_failed_writes_nothing(self):
+    def test_a_job_with_most_items_failed_still_writes_the_items_it_drew(self):
+        """One item of four is worth having; only an empty sheet is refused.
+
+        This used to throw the drawn items away, which is how a 13-item brief
+        with five drawn items showed him nothing at all.
+        """
         class HalfFails(ScriptedModel):
-            def plan(self, request, **kwargs):
-                import re
-                found = re.search(r"x=(-?\d+) y=(-?\d+) to x=(-?\d+) y=(-?\d+)", request.prompt)
-                if any(word in request.prompt for word in ("blower", "leachate", "tank farm")):
-                    from cadai.planner.base import PlannerError
-                    raise PlannerError("the model returned nothing usable")
-                return super().plan(request, **kwargs)
+            def _post(self, url, payload, timeout):
+                text = " ".join(str(message.get("content") or "")
+                                for message in payload.get("messages") or [])
+                if any(word in text for word in ("blower", "leachate", "tank farm")):
+                    self.asked.append(text)
+                    return None, "the model did not answer", "network", 0.0
+                return super()._post(url, payload, timeout)
 
         prompt = ("Sheet, A1, all mm:\n"
                   "1) border rectangle at (0,0) size 841x594\n"
                   "2) a schematic of the blower room\n"
                   "3) a schematic of the tank farm\n"
                   "4) a schematic of the leachate area\n")
-        planner = AutoPlanner(models=["m:7b"], planner_for=lambda tag: HalfFails(inside((20, 90, 400, 500))))
+        planner = AutoPlanner(models=["m:7b"], planner_for=lambda tag: HalfFails())
+        result = planner.plan(PlanRequest(prompt=prompt, units="mm"))
+        states = [row["state"] for row in result.steps]
+        self.assertEqual(states.count("drawn"), 1, result.steps)
+        self.assertEqual(states.count("failed"), 3, result.steps)
+        self.assertTrue(result.raw["operations"])
+        self.assertIn("items not drawn", " ".join(result.notes))
+
+    def test_a_job_that_drew_nothing_is_still_refused(self):
+        class AllFail(ScriptedModel):
+            def _post(self, url, payload, timeout):
+                self.asked.append("x")
+                return None, "the model did not answer", "network", 0.0
+
+        prompt = ("Sheet, A1, all mm:\n"
+                  "1) a schematic of the blower room\n"
+                  "2) a schematic of the tank farm\n")
+        planner = AutoPlanner(models=["m:7b"], planner_for=lambda tag: AllFail())
         with self.assertRaises(Exception) as caught:
             planner.plan(PlanRequest(prompt=prompt, units="mm"))
-        self.assertIn("of 4 item(s) could be drawn", str(caught.exception))
+        self.assertIn("no item could be drawn", str(caught.exception))
 
     def test_auto_job_through_the_manager(self):
         with tempfile.TemporaryDirectory() as directory:

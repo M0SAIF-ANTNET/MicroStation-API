@@ -148,7 +148,10 @@ class RoutingTest(unittest.TestCase):
                                          planner="ollama", model="qwen2.5-coder:7b"))
             self.assertEqual(status["state"], "failed")
             self.assertIsNone(status.get("artifact"))
-            self.assertIn("no item could be drawn", status["error"])
+            # A brief is one drawing now: the failure names the brief, not an
+            # item, and nothing of the drawing is written.
+            self.assertIn("could not describe this brief", status["error"])
+            self.assertIn("no file was written", status["error"])
             self.assertFalse((manager.jobs_root / status["job_id"] / "preview.svg").exists())
 
     def test_finished_job_records_when_it_finished(self):
