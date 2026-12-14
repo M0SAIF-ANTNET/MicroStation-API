@@ -201,3 +201,12 @@ body[data-view="start"] #prompt{min-height:120px}
 .tree-child{margin-left:8px;border-left:1px solid var(--line)}
 .item .del{position:absolute;right:6px;bottom:6px;font-size:10px;opacity:.6}
 .item{position:relative}
+
+.item .card-actions{display:flex;gap:6px;justify-content:flex-end;margin-top:4px}
+.item .card-actions{position:relative;z-index:1}
+.item .card-actions button{position:static;font-size:10px;padding:1px 6px;opacity:.75}
+.subtasks{max-height:240px;overflow:auto}
+.subtasks{margin-top:6px;font-size:11px}
+.subtasks summary{cursor:pointer;color:var(--muted)}
+.subtask{padding:3px 0;border-top:1px solid var(--line)}
+.subtask .mono{font-family:ui-monospace,monospace}

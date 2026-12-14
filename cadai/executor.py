@@ -96,10 +96,10 @@ class JobPool:
             # what it can get through, not just the order it was typed.
             queue = list(self._queues[resource])
             queue.append((job_id, work, on_start))
+            self._priority[job_id] = int(priority or 0)
             queue.sort(key=lambda row: -int((self._priority.get(row[0]) or 0)))
             self._queues[resource].clear()
             self._queues[resource].extend(queue)
-            self._priority[job_id] = int(priority or 0)
             self._relabel_locked()
             self._cv.notify_all()
         if self.log is not None:
@@ -191,7 +191,7 @@ class JobPool:
                 if self.log is not None:
                     self.log.event("queue", "cancel requested for a running job", job_id=job_id)
                 return {"cancelled": True, "state": "running",
-                        "reason": "the run stops at its next stage; a model call in flight has to return first"}
+                        "reason": "Cancel requested. A waiting Ollama connection is closed immediately; an active CAD render stops at its safe boundary."}
             return {"cancelled": False, "reason": f"the job is already {row['state']}"}
 
     # -- reading -------------------------------------------------------

@@ -17,9 +17,11 @@ from ..intake.brief import ProjectBrief, SectionDraft
 from ..geometry import compile_spec
 from ..knowledge import apply_rules
 from ..backends.base import BackendError, CapabilityError
-from ..planner.base import Planner, PlannerError, PlannerRefused, PlannerTimeout, PlannerUnavailable
+from ..planner.base import Planner, PlannerCancelled, PlannerError, PlannerRefused, PlannerTimeout, PlannerUnavailable
 from ..planner.pipeline import PlannerPipeline
 from ..specification import Spec, SpecError
+from ..planner.direct import NumberedRequestError
+from ..requirements import split_items
 from .section import MODEL_TEXT_LIMIT, SectionResult, instruction_prompt, op_budget, rules_prompt, section_sources
 
 
@@ -134,8 +136,10 @@ class ProjectOrchestrator:
                 result.failure = "missing_input"
                 result.notes.append(last_error)
                 continue
-            prompt = approved_text if name == "rule_based" else instruction_prompt(brief, section)
-            if name != "rule_based":
+            original = approved_text
+            numbered = not section.source and bool(split_items(original))
+            prompt = original if numbered else (approved_text if name == "rule_based" else instruction_prompt(brief, section))
+            if name != "rule_based" and not numbered:
                 quoted = brief.section_text(section) or "\n".join(section.excerpt or [])
                 if len(quoted) > MODEL_TEXT_LIMIT:
                     result.truncated = True
@@ -149,7 +153,9 @@ class ProjectOrchestrator:
                                        log=self.log, library=self.library)
             try:
                 plan = pipeline.plan(prompt, units=brief.units, capabilities=self.capabilities, job_id=self.job_id,
-                                     reference_notes=self.reference_notes)
+                                     reference_notes=self.reference_notes, detect_numbered=numbered)
+            except (PlannerCancelled, NumberedRequestError):
+                raise
             except (PlannerError, SpecError, BackendError) as exc:
                 last_error = str(exc)
                 result.attempts += 1

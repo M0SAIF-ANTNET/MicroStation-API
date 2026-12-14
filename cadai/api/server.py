@@ -63,7 +63,21 @@ CONTENT_TYPES = {".svg": "image/svg+xml", ".json": "application/json", ".dgn": "
                  ".dxf": "application/dxf", ".md": "text/markdown", ".txt": "text/plain"}
 # The endpoints that hold a secret or open an egress path also need the custom header.
 SENSITIVE_PREFIXES = ("/api/provider", "/api/online/", "/api/library", "/api/history/refresh",
-                      "/api/demo/run")
+                      "/api/demo/run", "/api/tree/move", "/api/company/archive", "/api/db/")
+
+
+def _section_rows(job: dict) -> list[dict]:
+    rows = []
+    routes = {"rule_based": "deterministic", "requirement_executor": "deterministic",
+              "ollama": "local_model", "online": "online", "online-approved": "online"}
+    for section in job.get("sections") or []:
+        decision = section.get("routing") or {}
+        rows.append({"id": section["id"], "title": section.get("title"), "state": section.get("status"),
+                     "route": routes.get(section.get("planner"), "not recorded" if section.get("attempts") else "not run"),
+                     "reason": decision.get("why") or section.get("error") or ""})
+    rows.extend({"id": row.get("id"), "title": row.get("title"), "state": "skipped", "route": "not run",
+                 "reason": row.get("reason")} for row in job.get("sections_skipped") or [])
+    return rows
 
 
 class ApiError(Exception):
@@ -208,9 +222,12 @@ class Handler(BaseHTTPRequestHandler):
             if not self._authorised():
                 raise ApiError("missing or wrong X-Cadai-Token", 401)
             self._check_origin()
-            self._check_csrf(path)
+            if self.headers.get("X-Cadai-Csrf") != "1":
+                raise ApiError("this endpoint needs the dashboard's X-Cadai-Csrf header", 403)
             if path.startswith("/api/jobs/"):
                 job_id = path[len("/api/jobs/"):].strip("/")
+                if not JOB_RE.fullmatch(job_id):
+                    raise ApiError("bad job id", 400)
                 result = self.manager.delete(job_id)
                 self._json(200 if result.get("deleted") else 409, result)
                 return
@@ -360,11 +377,14 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- GET -----------------------------------------------------------
     def _api_get(self, path: str, query: dict) -> None:
+        if self.command in ("GET", "HEAD") and path in (
+                "/api/tree/move", "/api/db/test", "/api/db/query", "/api/plan", "/api/tree"):
+            raise ApiError("use POST for this endpoint", 405)
         # Read-only routes live in the POST dispatcher below for historical
         # reasons; serve them here too, so a GET gets a GET.
         if path in ("/api/tree/roots", "/api/db/status", "/api/v8i"):
             return self._api_post(path, query)
-        if path == "/api/company/archive" and not self.headers.get("Content-Length"):
+        if path == "/api/company/archive" and self.command in ("GET", "HEAD"):
             from ..history import CompanyArchive
             self._json(200, CompanyArchive(self.manager.config, store=None).status())
             return
@@ -394,7 +414,8 @@ class Handler(BaseHTTPRequestHandler):
             for row in self.manager.list(limit):
                 info = self.pool.info(row.get("job_id") or "")
                 queue = {**dict(row.get("queue") or {}), **info}
-                jobs.append({"job_id": row.get("job_id"), "state": row.get("state"), "stage": row.get("stage"),
+                stage = (row.get("stages") or [{}])[-1]
+                jobs.append({"stage_at": stage.get("at"), "stage_detail": stage.get("detail"), "job_id": row.get("job_id"), "state": row.get("state"), "stage": row.get("stage"),
                              "backend": row.get("backend"), "planner": row.get("planner"),
                              "title": row.get("title"), "created_at": row.get("created_at"),
                              "kind": row.get("kind"), "queue": queue,
@@ -403,13 +424,30 @@ class Handler(BaseHTTPRequestHandler):
                              "sections_skipped": len(row.get("sections_skipped") or []),
                              "progress": row.get("progress") or {},
                              "coverage": row.get("coverage"),
+                             "edits": row.get("edits"),
+                             "subtasks": row.get("subtasks") or _section_rows(row),
                              "error": row.get("error")})
             self._json(200, {"jobs": jobs})
             return
         if path.startswith("/api/jobs/"):
-            rest = [part for part in path[len("/api/jobs/"):].split("/") if part]
+            rest = path[len("/api/jobs/"):].split("/")
             job_id = rest[0]
+            if not JOB_RE.fullmatch(job_id):
+                raise ApiError("bad job id", 400)
             tail = rest[1] if len(rest) > 1 else ""
+            if tail == "request" and len(rest) == 2:
+                status = self._job_status(job_id)
+                root = self.manager.jobs_root.resolve()
+                request_path = (root / job_id / "request.json").resolve()
+                if request_path.parent != root / job_id or not request_path.is_file():
+                    raise ApiError("no editable request is stored for that job", 404)
+                data = json.loads(request_path.read_text(encoding="utf-8"))
+                if data.get("spec_supplied") or (status.get("kind") == "project" and not data.get("intake")):
+                    raise ApiError("this job has no editable composer inputs", 409)
+                keys = ("prompt", "units", "backend", "title", "planner", "model", "timeout", "sheet",
+                        "intake", "learning", "dry_run", "planners")
+                self._json(200, {key: data[key] for key in keys if key in data})
+                return
             if not tail:
                 self._json(200, self._job_status(job_id))
                 return
@@ -595,6 +633,7 @@ class Handler(BaseHTTPRequestHandler):
                     f"a single request is limited to {MAX_PROMPT_CHARS} characters (this one is "
                     f"{len(request.prompt)}). Nothing is trimmed: split it, or put the text in a folder and "
                     "run it as a project so each section gets its own call.")
+            self._check_revision(request.base_job_id, project=False)
             status = self.manager.submit_async(request, self.pool) if wants_async else self.manager.submit(request)
             self._json(202 if wants_async else (200 if status["state"] in ("succeeded", "partial", "planned") else 422), status)
             return
@@ -626,6 +665,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path.startswith("/api/jobs/") and path.endswith("/cancel"):
             job_id = path[len("/api/jobs/"):-len("/cancel")].strip("/")
+            if not JOB_RE.fullmatch(job_id):
+                raise ApiError("bad job id", 400)
             result = self.manager.cancel(job_id)
             self._json(200 if result.get("cancelled") else 409, result)
             return
@@ -787,8 +828,21 @@ class Handler(BaseHTTPRequestHandler):
                                           "nothing was chosen for you"})
         return conflicts
 
+    def _check_revision(self, job_id: str, *, project: bool) -> None:
+        if not job_id:
+            return
+        if not JOB_RE.fullmatch(job_id):
+            raise ApiError("invalid revision source", 400)
+        source = self.manager.get(job_id)
+        if not source or (source.get("kind") == "project") != project:
+            raise ApiError("the source task is missing or is a different kind of job", 409)
+        if source.get("state") in ("queued", "running"):
+            raise ApiError("wait for the task to finish before making a revision", 409)
+
     def _run_project(self, wants_async: bool) -> dict:
         payload = self._read_json()
+        if len(str(payload.get("prompt") or "")) > MAX_PROMPT_CHARS:
+            raise ApiError(f"Project instructions are limited to {MAX_PROMPT_CHARS} characters. Split the instructions; nothing was trimmed.")
         raw_intake = str(payload.get("intake") or "").strip()
         if not raw_intake:
             raise ApiError("read a folder first; the run needs the intake folder it produced")
@@ -813,8 +867,13 @@ class Handler(BaseHTTPRequestHandler):
         runner = ProjectRunner(self.config, log=self.manager.log, store=self.manager.store,
                                library=self.manager.library, rules=self.manager.rules,
                                session=self.online.session, references=self.references, pool=self.pool)
+        base_job_id = str(payload.get("base_job_id") or "")
+        self._check_revision(base_job_id, project=True)
+        if base_job_id and brief_path.resolve() != jobs_root / base_job_id / "brief.json":
+            raise ApiError("a revision must use the original task's folder snapshot", 409)
         status = runner.submit(
-            ProjectBrief.load(brief_path), title=str(payload.get("title") or ""),
+            ProjectBrief.load(brief_path), intake_path=str(brief_path), base_job_id=base_job_id,
+            sheet=payload.get("sheet"), title=str(payload.get("title") or ""),
             units=str(payload.get("units") or "") or None, backend=str(payload.get("backend") or "svg"),
             planner_names=planners, learning_ids=learning, dry_run=bool(payload.get("dry_run", True)),
             model=str(payload.get("model") or ""), async_run=wants_async,
@@ -855,6 +914,7 @@ def create_server(config, *, manager: JobManager | None = None, host: str | None
             "in the config only if the company decides to expose it.")
     manager = manager or JobManager(config)
     pool = pool or JobPool(limits=config.get("api.limits"), log=manager.log)
+    manager._pool = pool
     session = ProviderSession()
     references = ReferenceLibrary(config)
     online = OnlineService(config, session=session, transport=online_transport, log=manager.log,

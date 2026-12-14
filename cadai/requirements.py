@@ -89,10 +89,10 @@ def split_items(prompt: str) -> list[dict]:
     items: list[dict] = []
     for line in (prompt or "").splitlines():
         found = ITEM_LINE.match(line)
-        if found:
+        if found and not found.group(2).strip().rstrip(".").isdecimal():
             number = found.group(1)
             items.append({"index": int(number) if number else len(items) + 1, "text": found.group(2).strip()})
-    return items if len(items) >= 3 else []
+    return items
 
 
 def _last(so_far: Sequence[Requirement], *kinds: str) -> Requirement | None:
@@ -106,9 +106,12 @@ def extract(prompt: str) -> list[Requirement]:
     """The request as atomic requirements with stable ids, in request order."""
     out: list[Requirement] = []
     for item in split_items(prompt):
-        if len(out) >= MAX_REQUIREMENTS:
+        rows = _parse_item(item["index"], item["text"], out)
+        if len(out) + len(rows) > MAX_REQUIREMENTS:
+            out.append(Requirement(f"R{len(out)+1}", item["index"], item["text"], "unparsed",
+                                   {"remaining": f"requirement limit {MAX_REQUIREMENTS}; split at this item"}))
             break
-        out.extend(_parse_item(item["index"], item["text"], out))
+        out.extend(rows)
     return out
 
 
@@ -125,6 +128,13 @@ def _parse_item(index: int, text: str, so_far: Sequence[Requirement]) -> list[Re
     def cut(match: re.Match) -> None:
         nonlocal work
         work = work[:match.start()] + " " * (match.end() - match.start()) + work[match.end():]
+
+    from .arabic_requirements import AR, parse as parse_arabic
+    if AR.search(QUOTED.sub("", text)):
+        parse_arabic(text, add)
+        if not found:
+            add("unparsed", {})
+        return found
 
     for match in TEXT.finditer(work):
         value, height, x, y = match.groups()
@@ -149,6 +159,10 @@ def _parse_item(index: int, text: str, so_far: Sequence[Requirement]) -> list[Re
         add("text_lines", {"count": count, "height": height, "spacing": spacing, "values": body},
             refs=(anchor.id,) if anchor else (), needs_input=missing)
         cut(match)
+        # The quoted note values were consumed as data by the relative clause.
+        for quoted in QUOTED.finditer(work, match.end()):
+            if quoted.group(1) in body:
+                cut(quoted)
 
     for match in VERTICAL_DROP.finditer(work):
         circles = _last(found, "circles") or _last(so_far, "circles")
@@ -236,6 +250,8 @@ def _parse_item(index: int, text: str, so_far: Sequence[Requirement]) -> list[Re
 
     if not found:
         add("unparsed", {})
+    elif re.search(r'[()"“”]|\d\s*[x×]\s*\d|\b(?:arc|ellipse|spline|hatch|fillet|chamfer)\b', work, re.I):
+        add("unparsed", {"remaining": " ".join(work.split())})
     return found
 
 

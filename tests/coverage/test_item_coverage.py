@@ -136,26 +136,19 @@ class JobStateTest(unittest.TestCase):
             self.assertEqual(saved["mode"], "declared")
             self.assertTrue(all(op.get("requirement") for op in spec["operations"]))
 
-    def test_a_model_plan_is_repaired_when_the_executor_cannot_draw(self):
-        """A prose item sends the request to the planner; the audit and the one
-        bounded repair round still apply to what the model returns."""
-        prompt = "\n".join(line for line in PROMPT.splitlines() if not line.startswith("12)")) + \
-            "\n12) a general note block under the drawing, with no numbers at all\n"
-        raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    def test_bad_numbered_item_never_calls_a_model(self):
+        class MustNotCall:
+            name = "ollama"
+            def plan(self, *args, **kwargs):
+                raise AssertionError("a numbered request reached the model")
+        prompt = '1) rectangle 200x120 at (0,0)\n2) a general note block without coordinates'
         with tempfile.TemporaryDirectory() as tmp:
-            manager = make_manager(Path(tmp), planner=_ModelOutput(raw))
-            status = manager.submit(JobRequest(prompt=prompt, units="mm",
-                                               sheet={"width": 600, "height": 400},
-                                               backend="svg", planner="ollama"))
-            self.assertEqual(status["spec_summary"]["planner"], "ollama")
-            job_dir = manager.jobs_root / status["job_id"]
-            saved = json.loads((job_dir / "coverage.json").read_text(encoding="utf-8"))
-            self.assertTrue(saved["repairs"])
-            self.assertEqual(saved["repairs"][0]["item"], 5)
-            spec = json.loads((job_dir / "spec.json").read_text(encoding="utf-8"))
-            verticals = [op for op in spec["operations"]
-                         if op["op"] == "line" and op["x1"] == op["x2"] and op["y1"] == 280]
-            self.assertEqual(len(verticals), 2)
+            manager = make_manager(Path(tmp), planner=MustNotCall())
+            status = manager.submit(JobRequest(prompt=prompt, units="mm", backend="svg", planner="ollama"))
+            self.assertEqual(status["state"], "failed")
+            self.assertIn("#2: a general note block", status["error"])
+            self.assertIn("No model was called", status["error"])
+            self.assertIsNone(status["artifact"])
 
     def test_a_fully_drawn_request_still_succeeds(self):
         prompt = """1) rectangle 200x120 at (0,0)

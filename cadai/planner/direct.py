@@ -11,9 +11,8 @@ all. Every requirement is drawn from its type and its numbers by
 satisfies. The result is the same drawing on every run, on any machine, with or
 without Ollama.
 
-A requirement the executor cannot draw - prose, an item with no numbers - is
-reported, not guessed: the request falls back to the planner, which is the only
-case where a model is involved.
+An unsupported numbered item is returned to the engineer, never redirected
+silently to a model.
 """
 from __future__ import annotations
 
@@ -21,6 +20,10 @@ from ..requirements import build, extract
 from .base import PlanRequest, PlannerError, PlannerResult
 
 NAME = "requirement_executor"
+
+
+class NumberedRequestError(PlannerError):
+    """A numbered request must be fixed rather than passed to another planner."""
 
 
 def direct_raw(request: PlanRequest) -> tuple[dict | None, str]:
@@ -32,12 +35,25 @@ def direct_raw(request: PlanRequest) -> tuple[dict | None, str]:
     hard = [req for req in unresolved if not req.needs_input]
     if hard:
         return None, ("the requirement executor cannot draw: " +
-                      "; ".join(f"{req.id} {req.kind}" for req in hard))
+                      "; ".join(f"#{req.index}: {req.text[:180]}"
+                                + (f" (unread: {req.params['remaining'][:120]})" if req.params.get("remaining") else "")
+                                for req in hard)
+                      + '. Give an explicit shape and its parameters: endpoints for a line, size and '
+                        'corner for a rectangle, radius and centre for a circle, or quoted text and (x,y). '
+                        'No model was called.')
     if not operations:
         return None, "the requirements produced no drawing operations"
     raw: dict = {"spec_version": 1, "units": request.units or "unitless", "operations": operations}
     if request.sheet:
         raw["sheet"] = dict(request.sheet)
+    elif request.units == "mm":
+        # Infer an explicit metric sheet only when the title names A1 and the
+        # request itself supplies the matching origin border.
+        import re
+        if re.search(r"\bA1\b", request.prompt.split("\n", 1)[0], re.I) and any(
+                o["op"] == "rectangle" and (o["x"],o["y"],o["width"],o["height"]) == (0,0,841,594)
+                for o in operations):
+            raw["sheet"] = {"width": 841, "height": 594, "margin": 0}
     return raw, f"{len(operations)} operation(s) drawn from {len(requirements)} requirement(s)"
 
 

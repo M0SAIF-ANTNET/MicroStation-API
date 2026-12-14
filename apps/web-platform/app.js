@@ -39,7 +39,7 @@ function rows(target, pairs) {
 async function api(path, options) {
   const opts = { ...(options || {}) };
   const method = (opts.method || "GET").toUpperCase();
-  if (method === "POST") {
+  if (method === "POST" || method === "DELETE") {
     opts.headers = { "Content-Type": "application/json", "X-Cadai-Csrf": "1", ...(opts.headers || {}) };
   }
   const response = await fetch(path, opts);
@@ -69,7 +69,7 @@ function ago(iso) {
 // viewBox is letterboxed with preserveAspectRatio. Pan and zoom are a transform
 // around the centre, so a window resize can never leave the sheet off-screen.
 const view = { scale: 1, x: 0, y: 0 };
-const FINISHED = new Set(["succeeded", "partial", "failed", "planned"]);
+const FINISHED = new Set(["succeeded", "partial", "failed", "planned", "cancelled"]);
 const OPEN_STATES = new Set(["queued", "running"]);
 
 function applyView() {
@@ -198,7 +198,13 @@ function renderStatusBar() {
   if (!job) { $("st-job").textContent = "-"; return; }
   $("st-job").textContent = job.job_id;
   $("st-state").textContent = "state: " + (job.state || "-");
-  $("st-stage").textContent = job.stage ? "stage: " + job.stage : "";
+  const stageEntry = (job.stages || []).at(-1);
+  const active = OPEN_STATES.has(job.state);
+  const since = stageEntry?.at || job.queue?.started_at || job.created_at;
+  const stageText = stageEntry?.detail || (job.state === "queued" ? "Waiting in queue" : job.stage || "");
+  const stillWaiting = active && job.stage === "plan" && Date.now() - Date.parse(since) >= 60000;
+  $("st-stage").textContent = active ? `${stageText} (${ago(since)} in stage)` +
+    (stillWaiting ? " - no stage change yet; you can cancel" : "") : (job.stage || "");
   $("st-units").textContent = job.units ? "units: " + job.units : "";
   const summary = job.spec_summary || {};
   $("st-ops").textContent = summary.op_count ? `items: ${summary.op_count}` : "";
@@ -262,6 +268,8 @@ function renderStartJobs(jobs) {
 }
 function renderJobs(list) {
   const jobs = list || [];
+  const expanded = new Map([...$("jobs").querySelectorAll("details.subtasks[open]")]
+    .map(node => [node.closest("[data-job]").dataset.job, node.scrollTop]));
   renderStartJobs(jobs);
   const open = jobs.filter((job) => OPEN_STATES.has(job.state)).length;
   const running = jobs.filter((job) => job.state === "running").length;
@@ -287,23 +295,43 @@ function renderJobs(list) {
     const covLine = cov ? `<br><span class="why${cov.not_drawn ? " bad-text" : ""}">items ${(cov.counts || {}).verified || 0}/${(cov.counts || {}).requested || 0} drawn` +
       (cov.not_drawn ? `: ${(cov.items || []).map((row) => `#${row.index}`).join(", ")} not drawn` : "") +
       `</span>` : "";
-    const intent = job.intent === "edit"
-      ? `<br><span class="why">edit of ${esc(job.edits || "an earlier job")}</span>`
-      : `<br><span class="why">new task</span>`;
+    const subs = (job.subtasks || []).length
+      ? `<details class="subtasks"${expanded.has(job.job_id) ? " open" : ""}><summary>${job.subtasks.length} sub-tasks</summary>` +
+        job.subtasks.map((row) => `<div class="subtask" title="${esc(row.reason || "")}">` +
+          `<span class="mono">${row.item ? `#${esc(row.item)} ` : ""}${esc(row.id)}</span> ${esc(row.title || "")} ` +
+          `<span class="badge ${row.route === "deterministic" ? "succeeded" : row.route === "online" ? "running" : "planned"}">${esc(({local_model: "Local model", deterministic: "No model", online: "Online AI"})[row.route] || row.route)}</span> ` +
+          `<span class="muted">${esc(row.state || "")}</span></div>`).join("") +
+        `</details>`
+      : "";
     return `<div class="item ${state.job && state.job.job_id === job.job_id ? "on" : ""}" data-job="${esc(job.job_id)}">
       <div class="t"><span><span class="dot ${esc(jobBadge(job))}"></span> ${esc(job.title || job.job_id)}</span>
         <span class="badge ${esc(jobBadge(job))}">${esc(jobBadge(job))}</span></div>
       ${bar}
       <div class="s">${esc(job.backend || "")} - ${esc(job.kind || "job")} - ${esc(elapsed)}${esc(skipped)}
         ${reason ? `<br><span class="why">${esc(reason)}</span>` : ""}
+        ${job.state === "running" ? `<br>${esc(job.stage_detail || job.stage)} (${esc(ago(job.stage_at || queue.started_at || job.created_at))} in stage)` : ""}
         ${covLine}
-        ${intent}
+        ${job.edits ? `<br>Revision of ${esc(job.edits)}` : ""}
         ${job.error ? `<br><span class="why bad-text">${esc(String(job.error).slice(0, 180))}</span>` : ""}</div>
-      <button class="ghost del" type="button" data-del="${esc(job.job_id)}">Delete</button>
+      ${subs}
+      <div class="card-actions">
+        <button class="ghost" type="button" data-edit="${esc(job.job_id)}" ${OPEN_STATES.has(job.state) ? "disabled" : ""}>Edit</button>
+        <button class="ghost del" type="button" data-del="${esc(job.job_id)}">Delete</button>
+      </div>
     </div>`;
   }).join("") : '<div class="muted">No jobs yet.</div>';
   $("jobs").querySelectorAll("[data-job]").forEach((node) => {
     node.addEventListener("click", () => loadJob(node.dataset.job));
+  });
+  $("jobs").querySelectorAll("[data-edit]").forEach((node) => {
+    node.addEventListener("click", async (event) => {
+      event.stopPropagation();
+      await startEditing(node.dataset.edit);
+    });
+  });
+  $("jobs").querySelectorAll("details.subtasks").forEach((node) => {
+    node.scrollTop = expanded.get(node.closest("[data-job]").dataset.job) || 0;
+    node.addEventListener("click", (event) => event.stopPropagation());
   });
   $("jobs").querySelectorAll("[data-del]").forEach((node) => {
     node.addEventListener("click", async (event) => {
@@ -330,7 +358,7 @@ async function loadJobs() {
 function renderJobHelp(job) {
   const node = $("job-help");
   const error = (job && job.error) || "";
-  if (!error) {
+  if (!error || job.state === "cancelled") {
     node.hidden = true;
     node.textContent = "";
     return;
@@ -340,6 +368,8 @@ function renderJobHelp(job) {
     text = "Slow run, not a missing service: the local model took the request and did not answer before the " +
       "deadline. Raise the model deadline (Draw panel, or planner.timeout in the config), use a smaller model, " +
       "or run the text as a folder project so each section gets its own call. Nothing was sent anywhere.";
+  } else if (/No model was called/.test(error)) {
+    text = "Fix or split the numbered items above and run again.";
   } else if (/did not answer/.test(error)) {
     text = "The local model server did not answer at all. Start it (ollama serve), use Check model, then run the " +
       "job again.";
@@ -389,18 +419,17 @@ function startTicker() {
   }, 1200);
 }
 async function pollJob(jobId) {
-  const started = Date.now();
-  while (Date.now() - started < 900000) {
+  while (true) {
     const job = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
     state.job = job;
     renderStatusBar();
+    renderJobHelp(job);
     if (FINISHED.has(job.state)) {
       await loadJob(job);
       return job;
     }
     await new Promise((resolve) => setTimeout(resolve, 700));
   }
-  return null;
 }
 
 // -- exports -----------------------------------------------------------
@@ -881,11 +910,12 @@ $("ref-fetch-run").addEventListener("click", async () => {
 // -- single request, demo folders and folder projects ------------------
 function jobPayload(extra) {
   const timeout = Number($("model-timeout").value || state.timeout || 0);
-  const edit = $("edit-open") && $("edit-open").checked && state.job ? state.job.job_id : "";
+  const edit = state.editJob || "";
+  const original = state.editRequest || {};
   return {
     units: $("units").value, backend: $("backend").value, planner: $("planner").value,
     model: $("model").value.trim(), timeout: Number.isFinite(timeout) ? Math.max(0, timeout) : 0,
-    base_job_id: edit, ...extra,
+    base_job_id: edit, title: original.title || "", sheet: original.sheet || null, ...extra,
   };
 }
 function describeQueued(status) {
@@ -930,6 +960,23 @@ async function runComposer(dryRun, folders, prompt) {
 async function submit(dryRun) {
   const prompt = $("prompt").value.trim();
   const folders = chosenFolders();
+  if (state.editRequest?.intake) {
+    try {
+      const original = state.editRequest;
+      const status = await api("/api/project/run?async=1", {method: "POST", body: JSON.stringify(jobPayload({
+        intake: original.intake, learning: original.learning || [], planners: original.planners || [$("planner").value],
+        prompt, dry_run: dryRun || $("project-dry").checked,
+      }))});
+      setStatus("status", describeQueued(status));
+      await loadJobs();
+      await pollJob(status.job_id);
+    } catch (error) { setStatus("status", error.message, "error"); }
+    return;
+  }
+  if (state.editJob && folders.length) {
+    setStatus("status", "Use New task to start a folder project. This revision is for the original request only.", "warn");
+    return;
+  }
   if (!prompt && !folders.length) {
     setStatus("status", "Write a request, choose a folder, or both.", "error");
     return;
@@ -999,6 +1046,55 @@ async function loadLog(jobId) {
   } catch (error) { $("log").textContent = error.message; }
 }
 
+
+// -- editing an existing task, and one way to start a new one ----------
+function clearFolderSelection() {
+  for (const option of $("folder-select").options) option.selected = false;
+  $("project-path").value = "";
+}
+async function startEditing(jobId) {
+  try {
+    const request = await api(`/api/jobs/${encodeURIComponent(jobId)}/request`);
+    await loadJob(jobId);
+    state.editJob = jobId;
+    state.editRequest = request;
+    state.manualView = true;
+    clearFolderSelection();
+    $("prompt").value = request.prompt || "";
+    $("units").value = request.units || "mm";
+    $("backend").value = request.backend || "svg";
+    $("planner").value = request.planner || (request.planners || [])[0] || "rule_based";
+    $("model").value = request.model || "";
+    $("model-timeout").value = request.timeout || 0;
+    state.timeout = request.timeout || 0;
+    $("project-dry").checked = Boolean(request.dry_run);
+    renderTaskMode();
+    setView("workspace");
+    openTab("draw");
+    setStatus("status", "");
+    $("prompt").focus();
+  } catch (error) { setStatus("status", error.message, "error"); }
+}
+function renderTaskMode() {
+  $("task-mode").textContent = state.editJob ? `Editing ${state.editJob}. Run saves a revision; the original stays intact.` +
+    (state.editRequest?.intake ? " Uses the original folder snapshot." : "") : "";
+  $("submit").textContent = state.editJob ? "Run revision" : "Run";
+  $("folder-select").disabled = Boolean(state.editRequest?.intake);
+  $("project-path").disabled = Boolean(state.editRequest?.intake);
+}
+$("new-task").addEventListener("click", () => {
+  state.editJob = "";
+  state.editRequest = null;
+  state.manualView = true;
+  $("prompt").value = "";
+  clearFolderSelection();
+  $("project-dry").checked = true;
+  renderTaskMode();
+  setView("start");
+  openTab("draw");
+  setStatus("status", "");
+  $("prompt").focus();
+});
 
 // -- folder explorer, routing preview and the archive path -------------
 async function loadTreeRoots() {
@@ -1107,6 +1203,7 @@ $("archive-save").addEventListener("click", async () => {
   await loadRoots();
   await loadTreeRoots();
   await loadArchive();
+  renderTaskMode();
   await loadHistory();
   await loadLibrary();
   renderSections();

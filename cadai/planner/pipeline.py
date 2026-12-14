@@ -13,10 +13,10 @@ from ..backends.base import ALL_KINDS, CapabilityError
 from ..geometry import compile_spec
 from ..knowledge import RuleReport, apply_rules
 from ..specification import Spec, SpecError
-from ..requirements import extract as extract_requirements
+from ..requirements import extract as extract_requirements, split_items
 from ..requirements import resolve_raw
 from . import intent
-from .direct import NAME as DIRECT_NAME, direct_raw
+from .direct import NAME as DIRECT_NAME, NumberedRequestError, direct_raw
 from .base import PlanRequest, Planner, PlannerError, PlannerResult
 
 
@@ -71,8 +71,9 @@ class PlannerPipeline:
 
     def plan(self, prompt: str, *, units: str = "unitless", sheet: Mapping[str, Any] | None = None,
              capabilities: Sequence[str] | None = None, job_id: str | None = None,
-             reference_notes: Sequence[str] = (), **planner_kwargs: Any) -> JobPlan:
-        context = self._context(prompt)
+             reference_notes: Sequence[str] = (), detect_numbered: bool = True, **planner_kwargs: Any) -> JobPlan:
+        numbered = detect_numbered and bool(split_items(prompt))
+        context = [] if numbered else self._context(prompt)
         request = PlanRequest(
             prompt=prompt,
             units=units,
@@ -88,7 +89,9 @@ class PlannerPipeline:
         # Before any planner is built: an enumerated request whose items state
         # their own geometry is drawn by the requirement executor. No model, so
         # no repeated mistake, and the same sheet on every run.
-        direct, direct_note = direct_raw(request)
+        direct, direct_note = direct_raw(request) if numbered else (None, "")
+        if numbered and direct is None:
+            raise NumberedRequestError(direct_note)
         if direct is not None:
             try:
                 spec = Spec.from_dict(direct, max_operations=int(self.rules.get("max_operations", 500)))
@@ -111,8 +114,7 @@ class PlannerPipeline:
                                notes=notes + [direct_note, "no model was asked"],
                                rules=report, context=context, primitives=primitives)
             except SpecError as exc:
-                self._log("plan", f"the requirement executor produced an invalid spec ({exc}); "
-                                  "falling back to the planner", job_id=job_id, level="warning")
+                raise NumberedRequestError(f"Numbered request failed validation: {exc}. No model was called.") from exc
         feedback = ""
         last_error = ""
         for attempt in range(1, self.max_attempts + 1):

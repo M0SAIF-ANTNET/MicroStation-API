@@ -120,6 +120,8 @@ class JobManager:
 
     def _write_status(self, job_dir: Path, status: dict) -> None:
         status["updated_at"] = _now()
+        if status.get("finished_at"):
+            status.setdefault("queue", {}).update(state="finished", finished_at=status["finished_at"])
         temp = job_dir / "status.json.tmp"
         temp.write_text(json.dumps(status, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         temp.replace(job_dir / "status.json")
@@ -206,6 +208,9 @@ class JobManager:
         planner = (request.planner or self.config.get("planner.default", "rule_based")).strip().lower()
         if backend in ("microstation_v8i", "v8i", "microstation", "microstation-v8i"):
             return "v8i"
+        from .requirements import split_items
+        if split_items(request.prompt):
+            return "local"
         if planner == "ollama":
             return "ollama"
         return "local"
@@ -312,7 +317,7 @@ class JobManager:
         backend_name = status["backend"]
         planner_name = status["planner"]
 
-        milestones = {"validate": 20, "plan": 25, "compiled": 70, "render": 85}
+        milestones = {"parse": 20, "validate": 20, "plan": 25, "compiled": 70, "render": 85}
 
         def stage(name: str, detail: str = "", **fields: Any) -> None:
             if self.cancel_event(job_id).is_set():
@@ -326,6 +331,7 @@ class JobManager:
 
         try:
             request_payload = {
+                "timeout": request.timeout,
                 "prompt": request.prompt,
                 "units": request.units,
                 "sheet": dict(request.sheet) if request.sheet else None,
@@ -355,7 +361,11 @@ class JobManager:
                                 "operations": spec.kinds(), "op_count": spec.op_count, "notes": [],
                                 "rules": rules_report.to_dict(), "context_used": []}
             else:
-                stage("plan", f"planning with {planner_name}")
+                from .requirements import split_items
+                if split_items(request.prompt):
+                    stage("parse", "Reading numbered requirements (no model)")
+                else:
+                    stage("plan", f"Planning with {planner_name}")
                 planner = self._planner_for(planner_name, request.model, request.timeout)
                 if hasattr(planner, "cancel_event"):
                     planner.cancel_event = self.cancel_event(job_id)
@@ -411,6 +421,25 @@ class JobManager:
                 coverage_report = {"applicable": False, "error": str(exc)}
                 self.log.event("coverage", f"the item audit did not run: {exc}", job_id=job_id, level="warning")
 
+            # Use the audit's atomic results and actual planner receipt, not a
+            # suggested route. No subtask is counted as independently queued.
+            actual = {"requirement_executor": "deterministic", "rule_based": "deterministic",
+                      "ollama": "local_model", "openai_compatible": "local_model",
+                      "supplied_spec": "supplied spec"}.get(plan_summary.get("planner"), "not recorded")
+            items = {row["index"]: row["text"] for row in coverage_report.get("items", [])}
+            subtasks = []
+            for row in coverage_report.get("requirements", []):
+                state = row["status"]
+                route = "not run" if state == "needs_input" else actual
+                reason = next((assertion["detail"] for assertion in row.get("assertions", [])
+                               if not assertion["ok"]), "")
+                subtasks.append({"id": row["id"], "item": row["item"], "title": row["kind"].replace("_", " "),
+                                 "state": state, "route": route, "reason": reason or items.get(row["item"], "")})
+            if subtasks:
+                status["subtasks"] = subtasks
+                (job_dir / "subtasks.json").write_text(json.dumps(subtasks, ensure_ascii=False, indent=2) + "\n",
+                                                      encoding="utf-8")
+
             (job_dir / "spec.json").write_text(spec.to_json(), encoding="utf-8")
             status["spec_summary"] = plan_summary
             status["rules"] = rules_report.to_dict()
@@ -432,7 +461,7 @@ class JobManager:
                 self.log.event("job", "dry run finished, nothing drawn", job_id=job_id, primitives=len(primitives))
                 return status
 
-            stage("render", f"drawing with {backend_name}")
+            stage("render", f"Drawing with {backend_name}")
             artifact = backend.render(RenderContext(job_dir=job_dir, job_id=job_id, spec=spec,
                                                     primitives=primitives, log=self.log))
             if not artifact.path.is_file():
@@ -492,7 +521,7 @@ class JobManager:
                 tags=[status.get("backend") or "", spec.units],
                 created_at=status.get("created_at") or "",
                 source="job",
-                outcome="succeeded",
+                outcome=str(status.get("state") or "unknown"),
             ))
             self.log.event("retrieval", "job indexed for future reference", job_id=job_id)
         except Exception as exc:  # indexing must never fail a finished drawing

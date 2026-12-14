@@ -15,6 +15,7 @@
     <span class="pill" id="pill-mode">company mode</span>
     <span class="pill" id="pill-pool">pool: -</span>
   </div>
+  <button class="secondary" id="new-task" type="button">New task</button>
   <button class="ghost" id="view-toggle" type="button">Workspace</button>
   <button class="ghost" id="open-settings" type="button">Settings</button>
 </header>
@@ -96,6 +97,7 @@
         <button id="submit" type="button">Run</button>
         <button id="dry" class="secondary" type="button">Preview only</button>
       </div>
+      <p class="hint" id="task-mode" aria-live="polite"></p>
       <label class="check"><input id="project-dry" type="checkbox" checked> Folder runs: preview only (no artifact)</label>
       <p class="status" id="status"></p>
       <div id="job-help" class="hint" hidden></div>
@@ -120,8 +122,7 @@
           <div><label for="model-timeout">Model deadline (seconds, 0 = no deadline)</label><input id="model-timeout" type="number" min="0" max="86400" step="5" placeholder="0"></div>
           <div class="align-end"><button class="secondary" id="timeout-apply" type="button">Use for next job</button></div>
         </div>
-        <label class="check"><input id="edit-open" type="checkbox"> Edit the open job instead of starting a new one</label>
-        <div class="row2">
+          <div class="row2">
           <div><button class="secondary" id="route-plan" type="button">Plan and route this request</button></div>
           <div class="align-end"></div>
         </div>

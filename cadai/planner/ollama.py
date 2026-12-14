@@ -5,7 +5,7 @@ opener ignores proxies and refuses redirects, and the response size is capped.
 
 Two behaviours here exist because of a real HTTP 400 seen in the field:
 
-* The server's own explanation is never thrown away. An ``HTTPError`` carries a
+* The server's own explanation is never thrown away. An HTTP error carries a
   body naming what it refused; :class:`PlannerError` quotes that body, so an
   engineer reads the server's words instead of a generic "check that Ollama is
   running".
@@ -22,12 +22,16 @@ name the remedy instead of "check that Ollama is running".
 """
 from __future__ import annotations
 
+import http.client
 import json
+import socket
+import threading
 import re
 import time
 from typing import Any
-from urllib.error import HTTPError, URLError
+from urllib.error import URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.parse import urlsplit
 
 from .. import netguard
 from ..specification import SCHEMA_PROFILES, schema, schema_patterns
@@ -44,16 +48,6 @@ SCHEMA_ATTEMPTS = tuple(SCHEMA_PROFILES)
 
 def _clean(text: Any, limit: int = MAX_ERROR_TEXT) -> str:
     return " ".join(str(text).split())[:limit]
-
-
-def _http_detail(exc: HTTPError) -> str:
-    """The status plus the server's own body, which is the part worth reading."""
-    try:
-        raw = exc.read(8192)
-    except Exception:  # pragma: no cover - defensive
-        raw = b""
-    text = _clean(raw.decode("utf-8", "replace"))
-    return f"HTTP {exc.code}: {text}" if text else f"HTTP {exc.code} with an empty body"
 
 
 def _is_timeout(exc: BaseException) -> bool:
@@ -123,24 +117,52 @@ class OllamaPlanner:
         if self.cancel_event is not None and self.cancel_event.is_set():
             raise PlannerCancelled("the run was cancelled before the model was asked")
         data = json.dumps(payload).encode("utf-8")
-        request = Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
-        opener = build_opener(ProxyHandler({}), _NoRedirect())
+        parts = urlsplit(url)
+        # Bound only the loopback handshake by default, not generation. Keep a
+        # reference to the actual socket even if HTTPResponse owns it later.
         started = time.monotonic()
-
-        def waited() -> float:
+        connection = http.client.HTTPConnection(parts.hostname, parts.port, timeout=min(timeout or 5, 5))
+        finished = threading.Event()
+        cancel = self.cancel_event
+        watcher = None
+        def elapsed():
             return time.monotonic() - started
-
+        def check_cancel():
+            if cancel is not None and cancel.is_set():
+                raise PlannerCancelled("Cancelled while waiting for the local model; no reply was used.")
         try:
-            with opener.open(request, timeout=int(timeout) or None) as response:
-                return response.read(MAX_RESPONSE + 1), "", "ok", waited()
-        except HTTPError as exc:
-            return None, _http_detail(exc), "http", waited()
-        except URLError as exc:
-            kind = "timeout" if _is_timeout(exc) else "network"
-            return None, _clean(exc, 200), kind, waited()
-        except OSError as exc:
-            kind = "timeout" if _is_timeout(exc) else "network"
-            return None, _clean(exc, 200), kind, waited()
+            connection.connect()
+            sock = connection.sock
+            sock.settimeout(timeout or None)
+            check_cancel()
+            if cancel is not None:
+                def interrupt():
+                    while not finished.wait(0.05):
+                        if cancel.is_set():
+                            try:
+                                sock.shutdown(socket.SHUT_RDWR)
+                            except OSError:
+                                pass
+                            return
+                watcher = threading.Thread(target=interrupt, daemon=True)
+                watcher.start()
+            connection.request("POST", parts.path, data,
+                               {"Content-Type": "application/json", "Connection": "close"})
+            with connection.getresponse() as response:
+                body = response.read((MAX_RESPONSE + 1) if response.status == 200 else 8192)
+                check_cancel()
+                if response.status != 200:
+                    text = _clean(body.decode("utf-8", "replace"))
+                    return None, f"HTTP {response.status}: {text}", "http", elapsed()
+                return body, "", "ok", elapsed()
+        except (OSError, http.client.HTTPException) as exc:
+            check_cancel()
+            return None, _clean(exc, 200), "timeout" if timeout and _is_timeout(exc) else "network", elapsed()
+        finally:
+            finished.set()
+            connection.close()
+            if watcher is not None:
+                watcher.join()
 
     @staticmethod
     def _refused(attempts: list[str]) -> str:

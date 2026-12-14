@@ -32,7 +32,7 @@ from ..netguard import OfflineViolation
 from ..online import (OnlinePlanProvider, OnlinePolicy, OnlineRefused, approve as approve_payload,
                       build_section_payload, check as check_approval, create_request, load as load_approval,
                       root_contents)
-from ..planner import PlannerError, build_planner
+from ..planner import PlannerCancelled, PlannerError, build_planner
 from ..planner.rule_based import SectionRuleBasedPlanner
 from ..retrieval import ProjectRecord, open_store
 from ..routing import summary as routing_summary
@@ -228,7 +228,8 @@ class ProjectRunner:
                approval_dir: str | Path | None = None, dry_run: bool = False,
                max_sections: int | None = None, model: str = "",
                precomputed_specs: Mapping[str, Mapping[str, Any]] | None = None,
-               async_run: bool = False, timeout: int = 0, prompt: str = "") -> dict:
+               async_run: bool = False, timeout: int = 0, prompt: str = "",
+               intake_path: str = "", base_job_id: str = "") -> dict:
         job_id, job_dir = self._job_dir()
         started = _now()
         backend_name = (backend or self.config.get("backend.default", "svg")).strip().lower()
@@ -243,7 +244,7 @@ class ProjectRunner:
         if prompt_lines:
             instruction = SectionDraft(
                 id="sec-00-prompt", title="Your instruction", source="",
-                line=0, requirement_ids=[], hint_ops=[], excerpt=prompt_lines[:40])
+                line=0, requirement_ids=[], hint_ops=[], excerpt=prompt_lines)
         ordered = ([instruction] if instruction is not None else []) + list(brief.sections)
         section_drafts = list(ordered[:section_limit])
         drafts = {draft.id: draft for draft in section_drafts}
@@ -266,7 +267,7 @@ class ProjectRunner:
                         "timeout": int(timeout) if timeout else None,
                         "precomputed": {key: dict(value) for key, value in (precomputed_specs or {}).items()}}
         status: dict[str, Any] = {
-            "job_id": job_id, "kind": "project", "state": "queued" if async_run else "running",
+            "job_id": job_id, "kind": "project", "edits": base_job_id or None, "state": "queued" if async_run else "running",
             "stage": "queued" if async_run else "created",
             "queue": {"resource": self.resource_for(backend_name, names),
                       "state": "queued" if async_run else "running", "queued_at": started,
@@ -292,6 +293,10 @@ class ProjectRunner:
         }
         self._write_status(job_dir, status)
         self._write(job_dir / "run.json", run_settings)
+        if intake_path:
+            self._write(job_dir / "brief.json", brief.to_dict())
+            self._write(job_dir / "request.json", {**run_settings, "prompt": prompt,
+                                                   "intake": str((job_dir / "brief.json").resolve())})
         self.log.event("project", "project created", job_id=job_id, backend=backend_name,
                        sections=len(section_drafts), units=chosen_units, queued=bool(async_run),
                        skipped=len(skipped))
@@ -334,7 +339,13 @@ class ProjectRunner:
         chosen_units = str(run_settings["units"])
         model = str(run_settings["model"])
 
+        cancel = self.pool.cancel_event(job_id) if self.pool else None
+        def check_cancel():
+            if cancel is not None and cancel.is_set():
+                raise PlannerCancelled("Cancelled before the project artifact was written.")
+
         def stage(name: str, detail: str = "", **fields: Any) -> None:
+            check_cancel()
             status["stage"] = name
             status["stages"].append({"stage": name, "at": _now(), "detail": detail})
             self._write_status(job_dir, status)
@@ -367,10 +378,13 @@ class ProjectRunner:
             self._write_status(job_dir, status)
             backend_obj = build_backend(backend_name, self.config)
             capabilities = sorted(getattr(backend_obj, "capabilities", ()))
+            planners = {name: self._planner(name, model or self.config.get("project.model", "") or "",
+                                            int(run_settings.get("timeout") or 0)) for name in names}
+            for planner in planners.values():
+                if hasattr(planner, "cancel_event"):
+                    planner.cancel_event = cancel
             orchestrator = ProjectOrchestrator(
-                planners={name: self._planner(name, model or self.config.get("project.model", "") or "",
-                                              int(run_settings.get("timeout") or 0))
-                          for name in names},
+                planners=planners,
                 rules=self.rules, library=self.library, store=self.store, log=self.log,
                 max_attempts=int(self.config.get("planner.max_attempts", 2)),
                 retrieval_results=int(self.config.get("planner.retrieval_results", 0) or 0),
@@ -381,6 +395,8 @@ class ProjectRunner:
                 reference_notes=reference_notes,
             )
             def _on_section(index: int, total: int, result: Any) -> None:
+                check_cancel()
+                status["sections"].append(result.to_dict())
                 self._set_progress(status, done=index, total=total,
                                    label=f"{index}/{total} sections planned ({result.id}: {result.status})")
                 self._write_status(job_dir, status)
@@ -529,6 +545,11 @@ class ProjectRunner:
             self.log.event("project", "project finished", job_id=job_id, state=status["state"],
                            sections=len(results), artifact=artifact.path.name)
             self._index(job_id, brief, adjusted, status)
+            return status
+        except PlannerCancelled as exc:
+            status.update(state="cancelled", stage="cancelled", error=str(exc), finished_at=_now())
+            status.setdefault("queue", {})["state"] = "finished"
+            self._write_status(job_dir, status)
             return status
         except (SpecError, BackendError, PlannerError, OfflineViolation, OSError, LearningError) as exc:
             previous = status.get("progress") or {}
