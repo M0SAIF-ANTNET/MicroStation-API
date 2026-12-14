@@ -18,6 +18,7 @@ request meant: a dense drawing is not a wrong drawing.
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping, Sequence
 
 ADVANCE = 0.6        # monospace advance per unit of text height
@@ -26,6 +27,15 @@ DESCENT = 0.20       # baseline to the bottom of a descender
 PILE_SHARE = 0.4     # share of the smaller label's box that counts as a pile-up
 BAND_SHARE = 0.10    # height/width below which a drawing is one line, not a layout
 MIN_OPS = 8
+SHEET_TOLERANCE = 2.0   # mm a produced sheet may differ from the one asked for
+MIN_SHARE = 0.25        # share of the sheet's width and height a drawing must use
+SHEET_NAMES = {"A0": (1189.0, 841.0), "A1": (841.0, 594.0), "A2": (594.0, 420.0),
+               "A3": (420.0, 297.0), "A4": (297.0, 210.0)}
+SHEET_WORDS = re.compile(r"\b(A[0-4])\b")
+
+
+def _kind(item: Mapping[str, Any]) -> str:
+    return str(item.get("kind") or item.get("op") or "")
 
 
 def text_box(op: Mapping[str, Any]) -> tuple[float, float, float, float]:
@@ -49,7 +59,7 @@ def _overlap(a: Sequence[float], b: Sequence[float]) -> float:
 
 def piled_labels(operations: Sequence[Mapping[str, Any]]) -> list[str]:
     """Label pairs drawn over each other, worst first, as readable sentences."""
-    texts = [op for op in operations if op.get("op") == "text"]
+    texts = [op for op in operations if _kind(op) == "text"]
     rows: list[tuple[float, str]] = []
     for index, one in enumerate(texts):
         box = text_box(one)
@@ -68,7 +78,7 @@ def collapsed(operations: Sequence[Mapping[str, Any]]) -> str:
     """The band the whole drawing sits in, when that band is one line thick."""
     points: list[tuple[float, float]] = []
     for op in operations:
-        kind = op.get("op")
+        kind = _kind(op)
         if kind == "line":
             points += [(float(op["x1"]), float(op["y1"])), (float(op["x2"]), float(op["y2"]))]
         elif kind == "rectangle":
@@ -93,9 +103,105 @@ def collapsed(operations: Sequence[Mapping[str, Any]]) -> str:
     return ""
 
 
-def problems(operations: Sequence[Mapping[str, Any]]) -> list[str]:
-    """What makes this plan unreadable as a drawing, in the order to fix it."""
+def asked_sheet(prompt: str = "", sheet: Mapping[str, Any] | None = None) -> tuple[float, float] | None:
+    """The sheet the request asks for, from the job sheet or a named paper size."""
+    if sheet and sheet.get("width") and sheet.get("height"):
+        return (float(sheet["width"]), float(sheet["height"]))
+    found = SHEET_WORDS.search(prompt or "")
+    if found:
+        return SHEET_NAMES[found.group(1)]
+    return None
+
+
+def extent(operations: Sequence[Mapping[str, Any]]) -> tuple[float, float, float, float] | None:
+    points: list[tuple[float, float]] = []
+    for op in operations:
+        points += _op_points(op)
+    if not points:
+        return None
+    xs = [p[0] for p in points]
+    ys = [p[1] for p in points]
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def _op_points(op: Mapping[str, Any]) -> list[tuple[float, float]]:
+    """The points that bound one element, whether it is a spec op or a primitive."""
+    kind = op.get("kind") or op.get("op")
+    if kind == "line":
+        return [(float(op["x1"]), float(op["y1"])), (float(op["x2"]), float(op["y2"]))]
+    if kind == "rectangle":
+        x, y = float(op["x"]), float(op["y"])
+        return [(x, y), (x + float(op["width"]), y + float(op["height"]))]
+    if kind in ("circle", "arc", "semicircle"):
+        cx, cy = float(op["cx"]), float(op["cy"])
+        radius = float(op.get("radius") or 0.0)
+        return [(cx - radius, cy - radius), (cx + radius, cy + radius)]
+    if kind == "polyline":
+        return [(float(x), float(y)) for x, y in op.get("points") or []]
+    if kind == "text":
+        return list(_text_points(op))
+    return []
+
+
+def _text_points(op: Mapping[str, Any]) -> list[tuple[float, float]]:
+    box = text_box(op)
+    return [(box[0], box[1]), (box[2], box[3])]
+
+
+def sheet_problems(operations: Sequence[Mapping[str, Any]], *, prompt: str = "",
+                   sheet: Mapping[str, Any] | None = None,
+                   declared: Mapping[str, Any] | None = None) -> list[str]:
+    """Did the plan produce the sheet the request asked for, and fill it?
+
+    Three ways a plan fails this, in the order they are worth naming:
+
+    * it declares a page that is not the one the request asked for;
+    * an element falls off that page;
+    * the drawing sits in a strip of the page instead of being laid out on it.
+    """
+    wanted = asked_sheet(prompt, sheet)
+    box = extent(operations)
+    if box is None:
+        return ["the plan draws nothing"]
+    width, height = box[2] - box[0], box[3] - box[1]
     out: list[str] = []
+    declared_page = None
+    if declared and declared.get("width") and declared.get("height"):
+        declared_page = (float(declared["width"]), float(declared["height"]))
+        if wanted and (abs(declared_page[0] - wanted[0]) > SHEET_TOLERANCE
+                       or abs(declared_page[1] - wanted[1]) > SHEET_TOLERANCE):
+            return [f"the request asks for a {wanted[0]:g} x {wanted[1]:g} mm sheet, and the plan declares "
+                    f"{declared_page[0]:g} x {declared_page[1]:g} mm"]
+    page = declared_page or wanted
+    if page is None:
+        return out
+    page_w, page_h = page
+    # An element off the page is named first: it is the most specific finding,
+    # and it would otherwise show up only as a wrong overall size.
+    outside = [op for op in operations
+               if any(not (-SHEET_TOLERANCE <= x <= page_w + SHEET_TOLERANCE
+                           and -SHEET_TOLERANCE <= y <= page_h + SHEET_TOLERANCE)
+                      for x, y in _op_points(op))]
+    if outside:
+        out.append(f"{len(outside)} element(s) sit outside the {page_w:g} x {page_h:g} mm page")
+    if declared_page is None and (abs(width - page_w) > SHEET_TOLERANCE
+                                  or abs(height - page_h) > SHEET_TOLERANCE):
+        out.append(f"the request asks for a {page_w:g} x {page_h:g} mm sheet, and the plan produces "
+                   f"{width:.0f} x {height:.0f} mm")
+        return out
+    share_w, share_h = width / page_w, height / page_h
+    if share_w < MIN_SHARE or share_h < MIN_SHARE:
+        out.append(f"the drawing uses {share_w * 100:.0f}% of the sheet's width and {share_h * 100:.0f}% "
+                   f"of its height, so it is a strip rather than a laid-out sheet")
+    return out
+
+
+def problems(operations: Sequence[Mapping[str, Any]], *, prompt: str = "",
+             sheet: Mapping[str, Any] | None = None, declared: Mapping[str, Any] | None = None,
+             check_sheet: bool = True) -> list[str]:
+    """What makes this plan unreadable as a drawing, in the order to fix it."""
+    out: list[str] = (list(sheet_problems(operations, prompt=prompt, sheet=sheet, declared=declared))
+                      if check_sheet else [])
     pile = piled_labels(operations)
     if pile:
         out.append(f"{len(pile)} label(s) are drawn on top of each other, first: {pile[0]}")

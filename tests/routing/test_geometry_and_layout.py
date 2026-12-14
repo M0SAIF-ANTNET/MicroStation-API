@@ -7,7 +7,7 @@ tool drew something that validates".
 """
 import unittest
 
-from cadai.layout_check import collapsed, piled_labels, problems
+from cadai.layout_check import asked_sheet, collapsed, extent, piled_labels, problems, sheet_problems
 from cadai.requirements import states_geometry
 
 
@@ -56,6 +56,42 @@ class LayoutCheckTest(unittest.TestCase):
                {"op": "rectangle", "x": 300, "y": 60, "width": 90, "height": 60},
                {"op": "line", "x1": 110, "y1": 330, "x2": 300, "y2": 330}]
         self.assertEqual(collapsed(ops), "")
+
+    def test_a_strip_is_refused_when_the_request_asks_for_a1(self):
+        # The reported failure: A1 asked for, 810 x 110 returned, labels in rows.
+        strip = [{"op": "line", "x1": 0, "y1": 40 + index * 3, "x2": 810, "y2": 40 + index * 3}
+                 for index in range(10)]
+        strip += [{"op": "text", "value": f"ROW {index}", "x": 10 + index * 60, "y": 70, "height": 5}
+                  for index in range(10)]
+        found = problems(strip, prompt="محطة محولات 66/11 على شيت A1، كله بالمليمتر")
+        self.assertTrue(any("841 x 594" in row and "810 x" in row for row in found), found)
+
+    def test_a_plan_that_uses_a_sliver_of_the_sheet_is_refused(self):
+        # the plan declares the A1 page, then draws in one corner of it
+        sliver = [{"op": "rectangle", "x": 20, "y": 20, "width": 200, "height": 40},
+                  {"op": "line", "x1": 20, "y1": 70, "x2": 220, "y2": 70}]
+        found = sheet_problems(sliver, prompt="sheet A1", declared={"width": 841, "height": 594})
+        self.assertTrue(any("strip" in row for row in found), found)
+
+    def test_an_element_off_the_page_is_refused(self):
+        off = [{"op": "rectangle", "x": 0, "y": 0, "width": 841, "height": 594},
+               {"op": "line", "x1": 10, "y1": 10, "x2": 900, "y2": 10}]
+        found = sheet_problems(off, prompt="sheet A1")
+        self.assertTrue(any("outside the 841 x 594 mm page" in row for row in found), found)
+
+    def test_a_real_a1_layout_passes_the_sheet_check(self):
+        plan = [{"op": "rectangle", "x": 0, "y": 0, "width": 841, "height": 594},
+                {"op": "rectangle", "x": 30, "y": 300, "width": 90, "height": 60},
+                {"op": "text", "value": "INTAKE", "x": 40, "y": 340, "height": 6},
+                {"op": "rectangle", "x": 575, "y": 10, "width": 250, "height": 60},
+                {"op": "text", "value": "TITLE", "x": 580, "y": 50, "height": 6}]
+        self.assertEqual(sheet_problems(plan, prompt="sheet A1"), [])
+
+    def test_the_sheet_asked_for_is_read_from_the_request(self):
+        self.assertEqual(asked_sheet("شيت A1 على V8i"), (841.0, 594.0))
+        self.assertEqual(asked_sheet("A3 sheet please"), (420.0, 297.0))
+        self.assertIsNone(asked_sheet("draw a plate"))
+        self.assertEqual(asked_sheet("", {"width": 600, "height": 400}), (600.0, 400.0))
 
     def test_a_clean_plan_has_no_problems(self):
         ops = [{"op": "rectangle", "x": 20, "y": 300, "width": 90, "height": 60},

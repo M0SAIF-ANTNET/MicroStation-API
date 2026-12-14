@@ -255,6 +255,8 @@ class JobManager:
         if backend in ("microstation_v8i", "v8i", "microstation", "microstation-v8i"):
             return "v8i"
         routed = route_request(request, self.config)
+        if routed["planner"] == "auto":
+            return "ollama" if str(request.model or self.config.get("project.model") or "").strip() else "local"
         if routed["planner"] == "ollama":
             return "ollama"
         if routed["numbered"] and routed["geometry"]:
@@ -506,6 +508,7 @@ class JobManager:
                             f"the local model {fallback} could not draw this request either: {second}. "
                             f"The no-model parser had already failed on it: {exc}") from second
                 spec, primitives, rules_report = job_plan.spec, job_plan.primitives, job_plan.rules
+                requirement_rows.extend(job_plan.steps or [])
                 plan_summary = job_plan.summary()
                 if status.get("route_note"):
                     plan_summary["notes"] = [status["route_note"]] + list(plan_summary.get("notes") or [])
@@ -522,7 +525,11 @@ class JobManager:
             coverage_report: dict = {"applicable": False}
             coverage_repairs: list[dict] = []
             try:
-                coverage_report = audit_coverage(request.prompt, spec)
+                # A planner that routed the request item by item already wrote the
+                # rows, including which route drew each one: auditing the prompt a
+                # second time would list the same items under a different rule.
+                coverage_report = ({"applicable": False} if requirement_rows
+                                   else audit_coverage(request.prompt, spec))
                 if coverage_report.get("applicable"):
                     repaired, coverage_repairs = repair_plan(request.prompt, spec, coverage_report)
                     if coverage_repairs:
@@ -624,6 +631,12 @@ class JobManager:
             status["state"] = "failed"
             status["stage"] = "failed"
             status["error"] = str(exc)
+            # A failed job must not sit at the percentage of the stage it died in.
+            written = bool(status.get("artifact"))
+            status["progress"] = {"percent": 100 if written else 0,
+                                  "label": ("failed after the artifact was written" if written
+                                            else "failed: nothing was written"),
+                                  "ceiling": 100, "verified": written}
             status["finished_at"] = _now()
             self._write_steps(job_dir, status, requirement_rows)
             self._write_status(job_dir, status)

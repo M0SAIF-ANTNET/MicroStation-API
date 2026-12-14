@@ -1,0 +1,236 @@
+"""Auto: the app picks the planner for each item, and more than one model shares the work.
+
+The engineer used to choose the route: No model, or one model. That put the
+decision in the wrong place. An item that states its own geometry has an exact
+answer and must never be guessed at; an item that states an intention needs a
+model. Which of the two an item is can be read from the item itself.
+
+So the route is decided per item:
+
+* an item whose clauses the requirement executor can draw is drawn from its own
+  numbers, and never reaches a model;
+* an item that states no drawable geometry goes to a local model, inside an area
+  of the sheet reserved for it, so several models can work at once without
+  drawing over each other;
+* the online route is refused inside the decision. Company content does not
+  leave the machine, and a refusal is recorded rather than attempted.
+
+The results are collected into one spec, on one sheet, and rendered once. Every
+item keeps a row: what it was, which route drew it, which model, and what
+happened.
+"""
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable, Mapping, Sequence
+
+from .geometry import bbox
+from .planner.base import PlanRequest, PlannerError, PlannerResult
+from .requirements import build, extract, split_items, states_geometry
+
+NAME = "auto"
+DRAWABLE = ("rectangle", "circles", "line", "polyline", "text", "dimension", "vertical_drop")
+ONLINE_REFUSED = ("company mode: the online route is refused inside the routing decision, so company "
+                  "content never leaves the machine")
+SHEET_FALLBACK = {"width": 841.0, "height": 594.0, "margin": 0.0}
+REGION_PAD = 6.0
+CLAUSE_SPLIT = re.compile(r"(?<=[.؟!،;])\s+|\n+")
+SENTENCE = re.compile(r"^.{12,}$")
+
+
+def items_of(prompt: str) -> list[dict]:
+    """The request as items: the numbered lines, or the sentences of a prose brief."""
+    numbered = split_items(prompt)
+    if numbered:
+        return [{"index": row["index"], "text": row["text"]} for row in numbered]
+    rows: list[dict] = []
+    for chunk in CLAUSE_SPLIT.split(prompt or ""):
+        text = " ".join(chunk.split())
+        if SENTENCE.match(text):
+            rows.append({"index": len(rows) + 1, "text": text})
+    if not rows and (prompt or "").strip():
+        rows.append({"index": 1, "text": " ".join(prompt.split())})
+    return rows
+
+
+def drawable_ops(text: str, index: int) -> tuple[list[dict], str]:
+    """The operations an item states itself, or the reason it cannot be read."""
+    requirements = extract(f"{index}) {text}")
+    if not requirements:
+        return [], "no numbered clause to read"
+    hard = [req for req in requirements if req.kind not in DRAWABLE]
+    if hard:
+        first = hard[0]
+        detail = first.params.get("remaining") or first.kind
+        return [], f"not stated as geometry ({detail})"[:200]
+    operations, unresolved = build(requirements)
+    if unresolved or not operations:
+        return [], "the executor could not draw this clause"
+    return operations, ""
+
+
+def regions(sheet: Mapping[str, Any] | None, count: int) -> list[tuple[float, float, float, float]]:
+    """One reserved rectangle per model item, in a grid that cannot overlap."""
+    width = float((sheet or SHEET_FALLBACK)["width"])
+    height = float((sheet or SHEET_FALLBACK)["height"])
+    left, right = 20.0, width - 20.0
+    bottom, top = 90.0, height - 34.0
+    columns = max(1, int(math.ceil(math.sqrt(max(1, count)))))
+    rows = max(1, int(math.ceil(count / columns)))
+    cell_w = (right - left) / columns
+    cell_h = (top - bottom) / rows
+    out = []
+    for index in range(count):
+        column, row = index % columns, index // columns
+        x0 = left + column * cell_w + REGION_PAD
+        x1 = left + (column + 1) * cell_w - REGION_PAD
+        y1 = top - row * cell_h - REGION_PAD
+        y0 = top - (row + 1) * cell_h + REGION_PAD
+        out.append((x0, y0, x1, y1))
+    return out
+
+
+def _op_points(op: Mapping[str, Any]) -> list[tuple[float, float]]:
+    kind = op.get("op")
+    if kind == "line":
+        return [(float(op["x1"]), float(op["y1"])), (float(op["x2"]), float(op["y2"]))]
+    if kind == "rectangle":
+        x, y = float(op["x"]), float(op["y"])
+        return [(x, y), (x + float(op["width"]), y + float(op["height"]))]
+    if kind == "circle":
+        cx, cy, r = float(op["cx"]), float(op["cy"]), float(op["radius"])
+        return [(cx - r, cy - r), (cx + r, cy + r)]
+    if kind == "polyline":
+        return [(float(x), float(y)) for x, y in op.get("points") or []]
+    if kind == "text":
+        height = float(op.get("height") or 3.0)
+        x, y = float(op["x"]), float(op["y"])
+        return [(x, y - 0.8 * height), (x + 0.6 * height * len(str(op.get("value") or "")), y + 0.2 * height)]
+    return []
+
+
+def outside(op: Mapping[str, Any], region: tuple[float, float, float, float]) -> bool:
+    points = _op_points(op)
+    if not points:
+        return True
+    x0, y0, x1, y1 = region
+    return any(not (x0 <= x <= x1 and y0 <= y <= y1) for x, y in points)
+
+
+@dataclass
+class AutoPlanner:
+    """Route each item, draw what code can draw, hand the rest to the models."""
+
+    name: str = NAME
+    model: str = ""
+    models: Sequence[str] = ()
+    planner_for: Callable[[str], Any] | None = None
+    log: Any = None
+    steps: list[dict] = field(default_factory=list)
+
+    def _model_planner(self, tag: str):
+        if self.planner_for is not None:
+            return self.planner_for(tag)
+        from .planner.ollama import OllamaPlanner
+        planner = OllamaPlanner(model=tag)
+        return planner
+
+    def _tags(self) -> list[str]:
+        raw = list(self.models) or [part for part in str(self.model or "").split(",")]
+        tags = [tag.strip() for tag in raw if tag and tag.strip()]
+        return tags
+
+    def plan(self, request: PlanRequest) -> PlannerResult:
+        items = items_of(request.prompt)
+        if not items:
+            raise PlannerError("this request has no items to route: write it as numbered items or as a "
+                               "short brief in sentences")
+        tags = self._tags()
+        sheet = request.sheet or (SHEET_FALLBACK if _names_a1(request.prompt) else None)
+        rows: list[dict] = []
+        operations: list[dict] = []
+        notes: list[str] = []
+        pending: list[tuple[dict, str]] = []
+
+        for item in items:
+            ops, why = drawable_ops(item["text"], item["index"])
+            if ops:
+                operations.extend(ops)
+                rows.append({"id": f"item-{item['index']}", "item": item["index"],
+                             "title": item["text"][:120], "state": "drawn",
+                             "route": "deterministic", "reason": ""})
+            else:
+                pending.append((item, why))
+
+        if pending and not tags:
+            for item, why in pending:
+                rows.append({"id": f"item-{item['index']}", "item": item["index"],
+                             "title": item["text"][:120], "state": "needs_input",
+                             "route": "not run",
+                             "reason": f"needs a model ({why}) and no model tag is set"})
+            notes.append("no model tag is set, so the items that need a model were not drawn")
+        elif pending:
+            grid = regions(sheet, len(pending))
+            for position, (item, why) in enumerate(pending):
+                tag = tags[position % len(tags)]
+                region = grid[position]
+                title = f"{item['text'][:96]} - {tag}"
+                try:
+                    raw = self._ask(tag, item, region, request)
+                except PlannerError as exc:
+                    rows.append({"id": f"item-{item['index']}", "item": item["index"], "title": title,
+                                 "state": "failed", "route": "local_model",
+                                 "reason": f"{why}; the model could not draw it: {exc}"[:300]})
+                    continue
+                stray = [op for op in raw if outside(op, region)]
+                if stray:
+                    rows.append({"id": f"item-{item['index']}", "item": item["index"], "title": title,
+                                 "state": "failed", "route": "local_model",
+                                 "reason": (f"{why}; the model drew {len(stray)} element(s) outside the "
+                                            f"area reserved for this item")[:300]})
+                    continue
+                operations.extend(raw)
+                rows.append({"id": f"item-{item['index']}", "item": item["index"], "title": title,
+                             "state": "drawn", "route": "local_model", "reason": why})
+
+        if not operations:
+            raise PlannerError("no item could be drawn: " + "; ".join(
+                f"#{row['item']}: {row['reason']}" for row in rows if row["state"] != "drawn")[:600])
+
+        self.steps = rows
+        drawn = sum(1 for row in rows if row["state"] == "drawn")
+        notes.append(f"{drawn} of {len(rows)} item(s) drawn: "
+                     f"{sum(1 for row in rows if row['route'] == 'deterministic')} from their own numbers, "
+                     f"{sum(1 for row in rows if row['route'] == 'local_model')} by a model")
+        if any(row["state"] != "drawn" for row in rows):
+            notes.append("items not drawn: " + ", ".join(
+                f"#{row['item']}" for row in rows if row["state"] != "drawn"))
+        spec: dict = {"spec_version": 1, "units": request.units or "unitless", "operations": operations}
+        if sheet:
+            spec["sheet"] = dict(sheet)
+        used = sorted({row["title"].rsplit(" - ", 1)[-1] for row in rows if row["route"] == "local_model"})
+        return PlannerResult(raw=spec, planner=NAME, model=", ".join(used) or None, notes=notes, steps=rows)
+
+    def _ask(self, tag: str, item: dict, region: tuple[float, float, float, float], request: PlanRequest):
+        x0, y0, x1, y1 = region
+        prompt = (
+            f"Draw one item of a larger sheet. Units: {request.units or 'mm'}.\n"
+            f"Keep every element inside the rectangle x={x0:.0f} y={y0:.0f} to x={x1:.0f} y={y1:.0f}. "
+            f"Nothing may fall outside it: another planner owns the rest of the sheet.\n"
+            f"Item: {item['text']}\n"
+            "Return only the operations for this item.")
+        planner = self._model_planner(tag)
+        result = planner.plan(PlanRequest(prompt=prompt, units=request.units or "mm",
+                                          capabilities=request.capabilities,
+                                          max_operations=request.max_operations))
+        raw = result.raw if isinstance(result.raw, dict) else {}
+        return list(raw.get("operations") or [])
+
+
+def _names_a1(prompt: str) -> bool:
+    return bool(re.search(r"\bA1\b", (prompt or "").split("\n", 1)[0], re.I))
+
+
+__all__ = ["AutoPlanner", "NAME", "items_of", "drawable_ops", "regions", "outside", "ONLINE_REFUSED"]

@@ -62,6 +62,9 @@ class PlannerResult:
     model: str | None = None
     notes: list[str] = field(default_factory=list)
     usage: dict = field(default_factory=dict)
+    # Per-item rows for the job card: what the item was, which route drew it,
+    # which model, and what happened. A planner that routes item by item fills it.
+    steps: list[dict] = field(default_factory=list)
 
 
 class Planner(Protocol):

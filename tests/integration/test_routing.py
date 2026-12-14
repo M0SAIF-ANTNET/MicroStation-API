@@ -39,6 +39,8 @@ def stacked_lines_spec():
 def laid_out_spec():
     """A small drawing that is actually a drawing."""
     return {"spec_version": 1, "units": "mm", "operations": [
+        # an A1 sheet, because the request asks for one: the gate now checks it
+        {"op": "rectangle", "x": 0, "y": 0, "width": 841, "height": 594},
         {"op": "rectangle", "x": 20, "y": 300, "width": 90, "height": 60},
         {"op": "text", "value": "INTAKE", "x": 30, "y": 340, "height": 6},
         {"op": "rectangle", "x": 200, "y": 300, "width": 90, "height": 60},

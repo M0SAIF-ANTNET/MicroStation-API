@@ -29,6 +29,7 @@ class JobPlan:
     attempts: int = 1
     notes: list[str] = field(default_factory=list)
     rules: RuleReport = field(default_factory=RuleReport)
+    steps: list[dict] = field(default_factory=list)
     context: list[dict] = field(default_factory=list)
     primitives: list[dict] = field(default_factory=list)
 
@@ -73,7 +74,10 @@ class PlannerPipeline:
     def plan(self, prompt: str, *, units: str = "unitless", sheet: Mapping[str, Any] | None = None,
              capabilities: Sequence[str] | None = None, job_id: str | None = None,
              reference_notes: Sequence[str] = (), detect_numbered: bool = True, **planner_kwargs: Any) -> JobPlan:
-        numbered = detect_numbered and bool(split_items(prompt))
+        # The auto planner routes item by item, so it reads the whole request
+        # itself: the requirement executor must not take the request from it.
+        numbered = (detect_numbered and bool(split_items(prompt))
+                    and getattr(self.planner, "name", "") != "auto")
         context = [] if numbered else self._context(prompt)
         request = PlanRequest(
             prompt=prompt,
@@ -153,10 +157,17 @@ class PlannerPipeline:
                 # one line, every label on top of another. That is what a model
                 # returns when it was asked to lay out a sheet by itself, so it is
                 # fed back like any other rejected plan instead of being shown.
-                unreadable = layout_problems(adjusted.operations)
+                primitives = compile_spec(adjusted, library=self.library)
+                # Read the compiled geometry, not the operation list: an arc, a
+                # slot and a dimension are all one element on the page.
+                unreadable = layout_problems(
+                    primitives, prompt=request.prompt, sheet=request.sheet,
+                    declared=adjusted.sheet,
+                    # Auto composes the sheet from items that were each checked
+                    # against their own numbers or their own reserved area.
+                    check_sheet=getattr(self.planner, "name", "") != "auto")
                 if unreadable:
                     raise SpecError("the plan is not a usable drawing: " + "; ".join(unreadable))
-                primitives = compile_spec(adjusted, library=self.library)
                 missing = {prim["kind"] for prim in primitives} - set(request.capabilities)
                 if missing:
                     raise CapabilityError(
@@ -171,5 +182,6 @@ class PlannerPipeline:
             self._log("validate", f"plan accepted on attempt {attempt}", job_id=job_id,
                       operations=adjusted.kinds(), primitives=len(primitives))
             return JobPlan(spec=adjusted, planner=result.planner, model=result.model, attempts=attempt,
-                           notes=notes, rules=report, context=context, primitives=primitives)
+                           notes=notes, rules=report, context=context, primitives=primitives,
+                           steps=list(getattr(result, "steps", []) or []))
         raise PlannerError(f"the plan was rejected {self.max_attempts} time(s). Last problem: {last_error}")

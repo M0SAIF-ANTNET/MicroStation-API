@@ -32,6 +32,7 @@ NUMBERED = (ROOT / "tests" / "fixtures" / "composting-line-numbered-ar.txt").rea
 HITS = {"model": 0}
 
 DRAWING = {"spec_version": 1, "units": "mm", "operations": [
+    {"op": "rectangle", "x": 0, "y": 0, "width": 841, "height": 594},
     {"op": "rectangle", "x": 40, "y": 300, "width": 120, "height": 70},
     {"op": "text", "value": "66 kV BUS", "x": 50, "y": 345, "height": 7},
     {"op": "text", "value": "CB1", "x": 50, "y": 320, "height": 5},
@@ -51,12 +52,18 @@ PILE = {"spec_version": 1, "units": "mm", "operations": [
         {"op": "text", "value": "LABEL " + str(index), "x": 140, "y": 380, "height": 5})]}
 
 
+STRIP = {"spec_version": 1, "units": "mm", "operations": [
+    row for index in range(10) for row in (
+        {"op": "line", "x1": 0, "y1": 40 + index * 3, "x2": 810, "y2": 40 + index * 3},
+        {"op": "text", "value": "ROW " + str(index), "x": 10 + index * 60, "y": 70, "height": 5})]}
+
+
 class StubModel(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         HITS["model"] += 1
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         # The same model, asked a request it cannot lay out: a pile of lines.
-        spec = PILE if b"PILE" in raw else DRAWING
+        spec = STRIP if b"STRIP" in raw else (PILE if b"PILE" in raw else DRAWING)
         body = json.dumps({"model": "qwen-test:7b",
                            "message": {"role": "assistant", "content": json.dumps(spec)},
                            "done": True}).encode()
@@ -156,6 +163,22 @@ def run(out: Path) -> int:
                   "| model attempts:", HITS["model"] - before)
             print("  reason:", error[:160])
             assert "not a usable drawing" in error, error
+            assert HITS["model"] - before == 2, HITS["model"] - before
+            # 6: an A1 request answered with a 810 x 110 strip is refused
+            before = HITS["model"]
+            submit(PROSE + "\n\nSTRIP", "rule_based")
+            browser.wait_for("document.getElementById('st-state').textContent.includes('failed')", timeout=25)
+            strip_error = browser.evaluate("document.querySelector('#jobs [data-job=\"' + "
+                                           "document.getElementById('st-job').textContent + '\"] .why.bad-text').textContent")
+            browser.screenshot(str(out / "25-strip-refused.png"))
+            print("strip -> state:", browser.evaluate("document.getElementById('st-state').textContent"),
+                  "| attempts:", HITS["model"] - before)
+            print("  reason:", strip_error[:170])
+            full = browser.evaluate(
+                "fetch('/api/jobs/' + document.getElementById('st-job').textContent)"
+                ".then(r => r.json()).then(j => j.error)", await_promise=True)
+            print("  full reason:", str(full)[:200])
+            assert "841 x 594" in str(full) and "810" in str(full), full
             assert HITS["model"] - before == 2, HITS["model"] - before
             print("ok")
             return 0
