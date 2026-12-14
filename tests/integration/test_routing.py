@@ -110,32 +110,45 @@ class RoutingTest(unittest.TestCase):
             self.assertEqual({row["route"] for row in status["subtasks"]}, {"deterministic"})
 
     def test_model_steps_are_listed_like_any_other_job(self):
+        """A prose request with a model tag runs on the structure path.
+
+        Since 1.0.0 the model is asked what the elements are and what connects to
+        what; the app computes placement. The steps still read like any job.
+        """
+        from tests.routing.test_auto import ScriptedModel
         with tempfile.TemporaryDirectory() as directory:
-            planner = Scripted(laid_out_spec())
+            from cadai.auto import AutoPlanner
+            model = ScriptedModel()
+            planner = AutoPlanner(model="qwen2.5-coder:7b", planner_for=lambda tag: model)
             manager = make_manager(Path(directory), planner=planner)
             status = manager.submit(dict(prompt=PROSE, units="mm", backend="svg",
                                          planner="ollama", model="qwen2.5-coder:7b"))
             self.assertEqual(status["state"], "succeeded", status.get("error"))
+            self.assertTrue(model.asked, "the model was never asked for a structure")
             rows = status["subtasks"]
             self.assertTrue(rows, "a model job must show its steps")
             self.assertEqual({row["route"] for row in rows}, {"local_model"})
-            self.assertEqual({row["state"] for row in rows}, {"done"})
-            titles = [row["title"] for row in rows]
-            self.assertTrue(any(title.startswith("plan:") for title in titles), titles)
-            self.assertTrue(any(title.startswith("render:") for title in titles), titles)
+            self.assertEqual({row["state"] for row in rows}, {"drawn"})
             self.assertTrue((manager.jobs_root / status["job_id"] / "subtasks.json").is_file())
 
     def test_a_pile_of_lines_is_not_accepted_as_a_drawing(self):
+        """A model that answers with coordinates is not accepted as a structure.
+
+        The prose path now asks for elements and links, so a reply full of
+        stacked coordinates is an answer to the wrong question. It fails with the
+        model's reason and writes no preview, instead of drawing a pile.
+        """
+        from tests.routing.test_auto import ScriptedModel
         with tempfile.TemporaryDirectory() as directory:
-            planner = Scripted(stacked_lines_spec())
+            from cadai.auto import AutoPlanner
+            model = ScriptedModel(fail=True)
+            planner = AutoPlanner(model="qwen2.5-coder:7b", planner_for=lambda tag: model)
             manager = make_manager(Path(directory), planner=planner)
             status = manager.submit(dict(prompt=PROSE, units="mm", backend="svg",
                                          planner="ollama", model="qwen2.5-coder:7b"))
             self.assertEqual(status["state"], "failed")
             self.assertIsNone(status.get("artifact"))
-            self.assertIn("not a usable drawing", status["error"])
-            self.assertIn("on top of each other", status["error"])
-            self.assertEqual(planner.calls, 2, "one retry with the reason, then stop")
+            self.assertIn("no item could be drawn", status["error"])
             self.assertFalse((manager.jobs_root / status["job_id"] / "preview.svg").exists())
 
     def test_finished_job_records_when_it_finished(self):

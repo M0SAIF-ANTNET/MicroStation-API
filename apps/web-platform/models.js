@@ -84,5 +84,13 @@
       status.textContent = error.message;
     }
   });
+  const opener = document.getElementById("add-local-ai");
+  if (opener) opener.addEventListener("click", () => {
+    document.getElementById("open-settings").click();
+    const tab = [...document.querySelectorAll(".tab[data-pane]")].find((node) => node.dataset.pane === "models");
+    if (tab) tab.click();
+    setTimeout(() => input.focus(), 80);
+  });
+
   render();
 })();

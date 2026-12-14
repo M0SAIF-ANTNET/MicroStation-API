@@ -7,13 +7,17 @@ rule the engine cannot enforce is refused instead of stored and ignored.
 """
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 from cadai.knowledge import SpecError, apply_rules
 from cadai.learned import LearnedRules
 from cadai.specification import Spec
-from tests._support import make_manager
+from cadai.api.server import create_server
+from tests._support import make_manager, temp_config
 
 NUMBERED = (Path(__file__).parent.parent / "fixtures" / "composting-line-numbered-ar.txt").read_text(encoding="utf-8")
 
@@ -86,6 +90,62 @@ class RulesReachTheDrawing(unittest.TestCase):
         adjusted, report = apply_rules(spec, {"min_text_height_mm": 6})
         self.assertAlmostEqual(adjusted.operations[0]["height"], 6.0, places=3)
         self.assertTrue(any("6" in line for line in report.warnings), report.warnings)
+
+
+class RulesOverTheApi(unittest.TestCase):
+    """The feedback form talks to the server, so the server path is tested too."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        root = Path(cls.tmp.name)
+        web = root / "web"
+        web.mkdir()
+        (web / "index.html").write_text("<html><body>cadai</body></html>", encoding="utf-8")
+        cls.config = temp_config(root, web=str(web))
+        cls.manager = make_manager(root, config=cls.config)
+        cls.server = create_server(cls.config, manager=cls.manager, port=0)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.tmp.cleanup()
+
+    def call(self, path, payload=None, method="GET"):
+        data = json.dumps(payload).encode() if payload is not None else None
+        headers = {"Content-Type": "application/json"}
+        if method == "DELETE":
+            headers["X-Cadai-Csrf"] = "1"
+        request = Request(self.base + path, data=data, headers=headers, method=method)
+        try:
+            with urlopen(request, timeout=20) as response:
+                return response.status, json.loads(response.read())
+        except HTTPError as exc:
+            return exc.code, json.loads(exc.read() or b"{}")
+
+    def test_save_list_and_delete(self):
+        status, body = self.call("/api/rules", {"job_id": "job-api", "rating": 2, "note": "too small",
+                                                "rules": {"min_text_height_mm": 7}}, "POST")
+        self.assertEqual(status, 200, body)
+        rule_id = body["saved"]["id"]
+        self.assertEqual(self.manager.learned.overrides(), {"min_text_height_mm": 7.0})
+        status, listed = self.call("/api/rules")
+        self.assertEqual(status, 200)
+        self.assertTrue(any(entry["id"] == rule_id for entry in listed["entries"]))
+        self.assertEqual(listed["active"]["min_text_height_mm"], 7.0)
+        status, gone = self.call(f"/api/rules?id={rule_id}", method="DELETE")
+        self.assertEqual(status, 200, gone)
+        self.assertFalse(gone["removed"] is False)
+        self.assertEqual(self.manager.learned.overrides(), {})
+
+    def test_a_rule_the_engine_cannot_enforce_is_a_400_not_a_silent_save(self):
+        status, body = self.call("/api/rules", {"rules": {"title_block": "bottom-right"}}, "POST")
+        self.assertEqual(status, 400)
+        self.assertIn("title_block", body.get("error", ""))
+        self.assertEqual(self.manager.learned.entries(), [])
 
 
 if __name__ == "__main__":

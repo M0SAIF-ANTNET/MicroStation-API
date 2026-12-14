@@ -63,10 +63,28 @@ def route_request(request: "JobRequest", config) -> dict:
     geometry = states_geometry(request.prompt)
     decision = {"planner": planner, "numbered": numbered, "geometry": geometry,
                 "detect_numbered": True, "fallback_model": "", "hint": ""}
-    if numbered or geometry or planner not in NO_MODEL_PLANNERS:
+    if numbered or geometry:
+        return decision
+    if planner in ("ollama", "openai_compatible", "openai-compatible", "local_http"):
+        # A prose brief still goes through Auto even when the engineer picked a
+        # model planner: Auto uses that same model, but asks it for the elements
+        # and their connections instead of coordinates it cannot produce.
+        model = (request.model or config.get("project.model") or "").strip()
+        if model:
+            decision.update(planner="auto", fallback_model=model, structure=True)
+        return decision
+    if planner not in NO_MODEL_PLANNERS:
         return decision
     model = (request.model or config.get("project.model") or "").strip()
     decision["fallback_model"] = model
+    if model:
+        # A prose request with a model tag goes to Auto, which asks the model for
+        # the elements and computes the placement here. Handing it to a planner
+        # that wants coordinates is what produced 920 x 192 mm plans from a 7B
+        # model: it cannot place anything, and the gate then rejects the result.
+        decision["planner"] = "auto"
+        decision["structure"] = True
+        return decision
     if not model:
         decision["hint"] = (
             " This request states no coordinates, so the no-model parser cannot lay it out, and no local "

@@ -142,8 +142,17 @@ class AutoPlanner:
         return planner
 
     def _tags(self) -> list[str]:
-        raw = list(self.models) or [part for part in str(self.model or "").split(",")]
-        tags = [tag.strip() for tag in raw if tag and tag.strip()]
+        """The request's own tag first, then the configured ones.
+
+        The tag on the screen is what the engineer chose for this job; the config
+        list is the fallback for jobs that do not name one.
+        """
+        raw = [part for part in str(self.model or "").split(",")] + list(self.models)
+        tags: list[str] = []
+        for tag in raw:
+            clean = tag.strip()
+            if clean and clean not in tags:
+                tags.append(clean)
         return tags
 
     def plan(self, request: PlanRequest) -> PlannerResult:

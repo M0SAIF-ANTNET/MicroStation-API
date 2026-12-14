@@ -38,6 +38,15 @@
     }
   }
 
+  // The job list is rebuilt on every poll. Remember which panels were opened so
+  // the rebuild does not close the one he is typing in.
+  document.addEventListener("toggle", (event) => {
+    const box = event.target.closest && event.target.closest("details.feedback[data-fb]");
+    if (!box) return;
+    window.cadaiFeedbackOpen = window.cadaiFeedbackOpen || {};
+    window.cadaiFeedbackOpen[box.dataset.fb] = box.open;
+  }, true);
+
   document.addEventListener("click", async (event) => {
     const del = event.target.closest("[data-rule-del]");
     if (del) {

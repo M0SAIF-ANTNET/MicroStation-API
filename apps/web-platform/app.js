@@ -83,7 +83,21 @@ const FINISHED = new Set(["succeeded", "partial", "failed", "planned", "cancelle
 const OPEN_STATES = new Set(["queued", "running"]);
 
 function applyView() {
-  $("canvas-inner").style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
+  // Zoom by resizing the drawing, not by scaling a bitmap. A CSS scale() makes
+  // the browser rasterise the sheet once and stretch the pixels, which is why
+  // lines and text went soft at 300%: the SVG is vector, so it has to be laid
+  // out at the zoomed size to stay sharp.
+  const inner = $("canvas-inner");
+  inner.style.transform = `translate(${view.x}px, ${view.y}px)`;
+  const svg = inner.querySelector("svg");
+  if (svg) {
+    const baseW = Number(svg.dataset.baseW || svg.getAttribute("width") || 900);
+    const baseH = Number(svg.dataset.baseH || svg.getAttribute("height") || 663);
+    svg.dataset.baseW = baseW;
+    svg.dataset.baseH = baseH;
+    svg.style.width = (baseW * view.scale) + "px";
+    svg.style.height = (baseH * view.scale) + "px";
+  }
   $("zoom").textContent = Math.round(view.scale * 100) + "%";
 }
 function fitView() {
@@ -283,6 +297,18 @@ function renderStartJobs(jobs) {
     });
   });
 }
+// The tag the screen shows is the tag the job gets. If the field was cleared by
+// a form reset, the model list in Settings still holds the tags.
+function modelTag() {
+  const typed = ($("model").value || "").trim();
+  if (typed) return typed;
+  try {
+    const saved = JSON.parse(localStorage.getItem("cadai.models") || "[]");
+    if (Array.isArray(saved) && saved.length) return String(saved[0]).trim();
+  } catch (error) { /* ignore a broken list */ }
+  return "";
+}
+
 function renderJobs(list) {
   const jobs = list || [];
   const expanded = new Map([...$("jobs").querySelectorAll("details.subtasks[open]")]
@@ -337,7 +363,7 @@ function renderJobs(list) {
         ${job.edits ? `<br>Revision of ${esc(job.edits)}` : ""}
         ${job.error ? `<br><span class="why bad-text">${esc(String(job.error).slice(0, 180))}</span>` : ""}</div>
       ${subs}
-      ${OPEN_STATES.has(job.state) ? "" : `<details class="feedback" data-fb="${esc(job.job_id)}"${(window.cadaiFeedbackNote || {})[job.job_id] ? " open" : ""}>
+      ${OPEN_STATES.has(job.state) ? "" : `<details class="feedback" data-fb="${esc(job.job_id)}"${(window.cadaiFeedbackNote || {})[job.job_id] || (window.cadaiFeedbackOpen || {})[job.job_id] ? " open" : ""}>
         <summary>Rate this drawing</summary>
         <div class="fb-grid">
           <label>Rating
@@ -950,7 +976,7 @@ function jobPayload(extra) {
   const original = state.editRequest || {};
   return {
     units: $("units").value, backend: $("backend").value, planner: $("planner").value,
-    model: $("model").value.trim(), timeout: Number.isFinite(timeout) ? Math.max(0, timeout) : 0,
+    model: modelTag(), timeout: Number.isFinite(timeout) ? Math.max(0, timeout) : 0,
     base_job_id: edit, title: original.title || "", sheet: original.sheet || null, ...extra,
   };
 }
@@ -1115,6 +1141,9 @@ function renderTaskMode() {
   $("task-mode").textContent = state.editJob ? `Editing ${state.editJob}. Run saves a revision; the original stays intact.` +
     (state.editRequest?.intake ? " Uses the original folder snapshot." : "") : "";
   $("submit").textContent = state.editJob ? "Run revision" : "Run";
+  $("submit").title = state.editJob
+    ? `Runs as a revision of ${state.editJob}: the new request is drawn from the previous one.`
+    : "Runs this request from scratch. Nothing from an earlier job is reused.";
   $("folder-select").disabled = Boolean(state.editRequest?.intake);
   $("project-path").disabled = Boolean(state.editRequest?.intake);
 }
