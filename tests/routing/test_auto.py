@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 from cadai.auto import AutoPlanner, drawable_ops, items_of, regions, outside
+from cadai.layout_check import nonsense
 from cadai.planner.base import PlanRequest, PlannerResult
 from tests._support import make_manager
 
@@ -24,31 +25,37 @@ MIXED = """Mixed sheet, A1, all mm:
 
 
 class ScriptedModel:
-    """A model that returns whatever it is told, and records what it was asked."""
+    """A local model that answers with a structure, and records what it was asked.
+
+    Since 1.0.0 the model is asked for structure only, over the same transport a
+    real Ollama planner uses, so this double implements that transport.
+    """
 
     name = "ollama"
 
-    def __init__(self, spec, fail=False, obey_region=True):
-        self.spec = spec
+    def __init__(self, structure=None, fail=False, tag="model-a:7b"):
+        self.structure = structure or {"nodes": [{"id": "a", "label": "PANEL"},
+                                                 {"id": "b", "label": "FEEDER"}],
+                                       "links": [{"from": "a", "to": "b"}]}
         self.fail = fail
-        self.obey_region = obey_region
         self.asked: list[str] = []
-        self.model = ""
+        self.model = tag
+        self.timeout = 0
 
-    def plan(self, request, **kwargs):
-        self.asked.append(request.prompt)
+    def _endpoint(self) -> str:
+        return "http://127.0.0.1:1/api/chat"
+
+    def _model(self, model: str) -> str:
+        return model or self.model
+
+    def _post(self, url, payload, timeout):
+        text = " ".join(str(message.get("content") or "") for message in payload.get("messages") or [])
+        self.asked.append(text)
         if self.fail:
-            from cadai.planner.base import PlannerError
-            raise PlannerError("the model did not answer")
-        # A real model is told the reserved rectangle; this one reads it back so
-        # the test proves the area is enforced, not that the stub guessed it.
-        import re
-        found = re.search(r"x=(-?\d+) y=(-?\d+) to x=(-?\d+) y=(-?\d+)", request.prompt)
-        spec = self.spec
-        if found and self.obey_region:
-            x0, y0, x1, y1 = (float(value) for value in found.groups())
-            spec = inside((x0, y0, x1, y1))
-        return PlannerResult(raw=json.loads(json.dumps(spec)), planner="ollama", model=self.model)
+            return None, "the model did not answer", "network", 0.0
+        body = json.dumps({"model": self.model,
+                           "message": {"role": "assistant", "content": json.dumps(self.structure)}})
+        return body.encode(), "", "ok", 0.01
 
 
 def inside(region):
@@ -88,7 +95,7 @@ class AutoTest(unittest.TestCase):
 
     def test_auto_splits_the_model_items_across_two_models(self):
         with tempfile.TemporaryDirectory() as directory:
-            one, two = ScriptedModel(inside((20, 90, 400, 500))), ScriptedModel(inside((20, 90, 400, 500)))
+            one, two = ScriptedModel(tag="model-a:7b"), ScriptedModel(tag="model-b:7b")
             seen = []
 
             def planner_for(tag):
@@ -117,15 +124,63 @@ class AutoTest(unittest.TestCase):
         self.assertEqual(states.count("drawn"), 3)
         self.assertEqual(states.count("needs_input"), 1)
 
-    def test_a_model_that_draws_outside_its_area_is_not_merged(self):
-        wide = {"spec_version": 1, "units": "mm", "operations": [
-            {"op": "line", "x1": 5, "y1": 5, "x2": 830, "y2": 5}]}
-        planner = AutoPlanner(models=["m:7b"],
-                              planner_for=lambda tag: ScriptedModel(wide, obey_region=False))
+    def test_the_layout_stays_inside_the_reserved_area(self):
+        structure = {"nodes": [{"id": str(index), "label": f"NODE {index}"} for index in range(6)],
+                     "links": [{"from": "0", "to": "1"}, {"from": "1", "to": "2"},
+                               {"from": "3", "to": "4"}]}
+        planner = AutoPlanner(models=["m:7b"], planner_for=lambda tag: ScriptedModel(structure))
+        region = (20, 90, 300, 260)
+        ops = planner._ask("m:7b", {"text": "a schematic of six things"}, region, PlanRequest(prompt="", units="mm"))
+        self.assertTrue(ops)
+        for op in ops:
+            points = [(op["x1"], op["y1"]), (op["x2"], op["y2"])] if op["op"] == "line" else \
+                     [(op["x"], op["y"]), (op["x"] + op.get("width", 0), op["y"] + op.get("height", 0))] \
+                     if op["op"] == "rectangle" else \
+                     [(op["x"], op["y"] - 0.8 * op.get("height", 3)),
+                      (op["x"] + 0.6 * op.get("height", 3) * len(op.get("value", "")), op["y"] + 0.2 * op.get("height", 3))]
+            for x, y in points:
+                self.assertTrue(region[0] - 0.5 <= x <= region[2] + 0.5 and region[1] - 0.5 <= y <= region[3] + 0.5,
+                                (op, x, y))
+
+    def test_a_reply_that_is_not_a_structure_fails_that_item(self):
+        class Chatty(ScriptedModel):
+            def _post(self, url, payload, timeout):
+                self.asked.append("x")
+                body = json.dumps({"message": {"content": "I cannot draw that."}})
+                return body.encode(), "", "ok", 0.0
+
+        planner = AutoPlanner(models=["m:7b"], planner_for=lambda tag: Chatty())
         result = planner.plan(PlanRequest(prompt=MIXED, units="mm"))
         row = next(row for row in result.steps if row["route"] == "local_model")
         self.assertEqual(row["state"], "failed")
-        self.assertIn("outside the area reserved", row["reason"])
+        self.assertIn("did not answer with JSON", row["reason"])
+
+    def test_a_floating_diagonal_is_nonsense(self):
+        page = (841.0, 594.0)
+        self.assertTrue(nonsense([{"kind": "line", "x1": 0, "y1": 0, "x2": 841, "y2": 594}], page))
+        self.assertTrue(nonsense([{"kind": "line", "x1": 5, "y1": 5, "x2": 5, "y2": 5}], page))
+        self.assertTrue(nonsense([{"kind": "rectangle", "x": 0, "y": 0, "width": 2000, "height": 40}], page))
+        self.assertEqual(nonsense([{"kind": "line", "x1": 10, "y1": 10, "x2": 200, "y2": 10}], page), [])
+
+    def test_a_job_with_most_items_failed_writes_nothing(self):
+        class HalfFails(ScriptedModel):
+            def plan(self, request, **kwargs):
+                import re
+                found = re.search(r"x=(-?\d+) y=(-?\d+) to x=(-?\d+) y=(-?\d+)", request.prompt)
+                if any(word in request.prompt for word in ("blower", "leachate", "tank farm")):
+                    from cadai.planner.base import PlannerError
+                    raise PlannerError("the model returned nothing usable")
+                return super().plan(request, **kwargs)
+
+        prompt = ("Sheet, A1, all mm:\n"
+                  "1) border rectangle at (0,0) size 841x594\n"
+                  "2) a schematic of the blower room\n"
+                  "3) a schematic of the tank farm\n"
+                  "4) a schematic of the leachate area\n")
+        planner = AutoPlanner(models=["m:7b"], planner_for=lambda tag: HalfFails(inside((20, 90, 400, 500))))
+        with self.assertRaises(Exception) as caught:
+            planner.plan(PlanRequest(prompt=prompt, units="mm"))
+        self.assertIn("of 4 item(s) could be drawn", str(caught.exception))
 
     def test_auto_job_through_the_manager(self):
         with tempfile.TemporaryDirectory() as directory:

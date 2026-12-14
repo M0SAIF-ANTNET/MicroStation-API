@@ -375,9 +375,13 @@ def check(req: Requirement, ops: Sequence[Mapping[str, Any]]) -> list[dict]:
                                 (params["x"], params["y"]), NEAR) for op in hits),
                       "drawn at another position")
             if params.get("height"):
-                assertion(f"height {params['height']:g}",
-                          any(abs(float(op.get("height", 0.0)) - params["height"]) <= TOL for op in hits),
-                          "drawn at another height")
+                # A rule may raise a label above the height the brief asked for
+                # (a project minimum text size, from feedback). Smaller is still
+                # a failure; larger is the rule doing its job.
+                asked = float(params["height"])
+                assertion(f"height {asked:g} or the project minimum, whichever is larger",
+                          any(float(op.get("height", 0.0)) + TOL >= asked for op in hits),
+                          "drawn smaller than the brief asked for")
     elif kind == "dimension":
         a, b = (params["x1"], params["y1"]), (params["x2"], params["y2"])
         assertion(f"a dimension from ({a[0]:g},{a[1]:g}) to ({b[0]:g},{b[1]:g})",

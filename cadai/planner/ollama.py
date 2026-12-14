@@ -216,8 +216,24 @@ class OllamaPlanner:
         """
         report: dict = {"schema": schema_compat(), "host": self.host, "port": self.port}
         model_tag = model or self.model
+
+        def installed(url: str) -> list[str]:
+            """The tags the server has pulled, or [] when it will not say."""
+            tags_url = url.rsplit("/", 1)[0] + "/tags"
+            opener = build_opener(ProxyHandler({}), _NoRedirect())
+            with opener.open(Request(tags_url, method="GET"), timeout=int(timeout or min(self.timeout or 20, 20))) as response:
+                listed = json.loads(response.read(256 * 1024) or b"{}")
+            names = [item.get("name") for item in listed.get("models", []) if isinstance(item, dict)]
+            return sorted(name for name in names if isinstance(name, str))
+
         if not model_tag:
+            # No model named: still say what the server has, so the Models screen
+            # can list the tags without guessing one first.
             report.update(model_requested=False, ok=bool(report["schema"]["anchored"]))
+            try:
+                report["available_models"] = installed(self._endpoint())
+            except (PlannerError, URLError, OSError, ValueError, json.JSONDecodeError):
+                report["available_models"] = []
             return report
         try:
             report["model"] = self._model(model_tag)
@@ -225,13 +241,8 @@ class OllamaPlanner:
         except PlannerError as exc:
             report.update(model_requested=True, ok=False, error=str(exc))
             return report
-        tags_url = url.rsplit("/", 1)[0] + "/tags"
-        opener = build_opener(ProxyHandler({}), _NoRedirect())
         try:
-            with opener.open(Request(tags_url, method="GET"), timeout=int(timeout or min(self.timeout or 20, 20))) as response:
-                listed = json.loads(response.read(256 * 1024) or b"{}")
-            names = [item.get("name") for item in listed.get("models", []) if isinstance(item, dict)]
-            report["available_models"] = sorted(name for name in names if isinstance(name, str))
+            report["available_models"] = installed(url)
             report["model_installed"] = report["model"] in report["available_models"]
         except (URLError, OSError, ValueError, json.JSONDecodeError) as exc:
             report.update(model_requested=True, ok=False, error=f"the local server did not answer ({exc})")

@@ -73,14 +73,17 @@ def render_svg(primitives: list[dict], *, title: str = "drawing", units: str = "
     for prim in primitives:
         kind = prim["kind"]
         colour = _colour(prim.get("layer", "0"))
+        origin = (f' data-kind="{kind}" data-layer="{escape(str(prim.get("layer") or ""))}"'
+                  f' data-req="{escape(str(prim.get("requirement") or ""))}"'
+                  f' data-op="{escape(str(prim.get("operation") if prim.get("operation") is not None else ""))}"')
         if kind == "line":
             parts.append(
-                f'<line x1="{prim["x1"]:.6f}" y1="{-prim["y1"]:.6f}" x2="{prim["x2"]:.6f}" y2="{-prim["y2"]:.6f}" '
+                f'<line x1="{prim["x1"]:.6f}" y1="{-prim["y1"]:.6f}" x2="{prim["x2"]:.6f}" y2="{-prim["y2"]:.6f}"{origin} '
                 f'stroke="{colour}" stroke-width="{stroke:.6f}" stroke-linecap="round"/>'
             )
         elif kind == "circle":
             parts.append(
-                f'<circle cx="{prim["cx"]:.6f}" cy="{-prim["cy"]:.6f}" r="{prim["radius"]:.6f}" fill="none" '
+                f'<circle cx="{prim["cx"]:.6f}" cy="{-prim["cy"]:.6f}" r="{prim["radius"]:.6f}"{origin} fill="none" '
                 f'stroke="{colour}" stroke-width="{stroke:.6f}"/>'
             )
         elif kind == "arc":
@@ -107,7 +110,7 @@ def render_svg(primitives: list[dict], *, title: str = "drawing", units: str = "
             rotation = prim.get("rotation", 0) or 0
             transform = f' transform="rotate({-rotation:.6f} {prim["x"]:.6f} {-prim["y"]:.6f})"' if rotation else ""
             parts.append(
-                f'<text x="{prim["x"]:.6f}" y="{-prim["y"]:.6f}" font-size="{prim["height"]:.6f}" '
+                f'<text x="{prim["x"]:.6f}" y="{-prim["y"]:.6f}" font-size="{prim["height"]:.6f}"{origin} '
                 f'font-family="monospace" text-anchor="start" fill="{colour}"{transform}>'
                 f'{escape(str(prim["value"]))}</text>'
             )

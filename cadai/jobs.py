@@ -21,6 +21,7 @@ from uuid import uuid4
 from .backends import BackendError, RenderContext, build_backend
 from .geometry import bbox, compile_spec, counts
 from .knowledge import RuleReport, apply_rules, load_rules
+from .learned import LearnedRules
 from .netguard import OfflineViolation
 from .coverage import audit as audit_coverage
 from .requirements import split_items, states_geometry
@@ -136,6 +137,8 @@ class JobManager:
         self.log.set_jobs_root(self.jobs_root)
         rules_path = config.get("paths.rules")
         self.rules = dict(rules) if rules is not None else load_rules(rules_path if rules_path and Path(rules_path).exists() else None)
+        learned_path = config.get("paths.learned") or str(self.jobs_root.parent / "learned-rules.json")
+        self.learned = LearnedRules(learned_path)
         self.library = dict(library or {})
         self.include_content = bool(config.get("logging.include_content", False))
         self._lock = threading.Lock()
@@ -337,10 +340,22 @@ class JobManager:
         self._log_prompt(job_id, request.prompt)
         return job_id, job_dir, status
 
+    def apply_learned_rules(self) -> dict:
+        """Fold feedback rules into the rule set this job is drawn under.
+
+        Later feedback wins, and the merge happens before the job is created so
+        every planner, the gate and the writer read one rule set.
+        """
+        overrides = self.learned.overrides()
+        if overrides:
+            self.rules.update(overrides)
+        return overrides
+
     def submit_async(self, raw: "JobRequest | Mapping[str, Any]", pool: Any) -> dict:
         self._pool = pool
         """Queue the job and return its queued status immediately."""
         request = JobRequest.coerce(raw)
+        self.apply_learned_rules()
         job_id, job_dir, status = self.create(request)
         pool.submit(job_id, lambda: self.run_job(job_id, job_dir, request, status),
                     resource=self.resource_for(request),
@@ -359,6 +374,7 @@ class JobManager:
     def submit(self, raw: "JobRequest | Mapping[str, Any]") -> dict:
         """Run one job to completion on this thread (the command line path)."""
         request = JobRequest.coerce(raw)
+        self.apply_learned_rules()
         job_id, job_dir, status = self.create(request)
         status["state"] = "running"
         status["queue"]["state"] = "running"
@@ -400,14 +416,19 @@ class JobManager:
         backend_name = status["backend"]
         planner_name = status["planner"]
 
-        milestones = {"parse": 20, "validate": 20, "plan": 25, "compiled": 70, "render": 85}
+        # Progress is work done, not a stage index. A job that routes item by item
+        # reports items drawn out of items; anything else counts the steps it has
+        # actually taken and holds at 95 until the artifact exists.
+        steps_taken = {"count": 0}
 
         def stage(name: str, detail: str = "", **fields: Any) -> None:
             if self.cancel_event(job_id).is_set():
                 raise JobCancelled("cancelled")
             status["stage"] = name
-            if name in milestones:
-                status["progress"] = {"percent": milestones[name], "label": name, "ceiling": 95}
+            steps_taken["count"] += 1
+            if not (status.get("progress") or {}).get("total"):
+                percent = min(95, 10 + 25 * (steps_taken["count"] - 1))
+                status["progress"] = {"percent": percent, "label": detail or name, "ceiling": 95}
             status["stages"].append({"stage": name, "at": _now(), "detail": detail,
                                      "route": ROUTE_LABELS.get(status.get("planner"), "not recorded")})
             self._write_status(job_dir, status)
@@ -453,8 +474,16 @@ class JobManager:
                 else:
                     stage("plan", f"Planning with {planner_name}")
 
+                def item_progress(done: int, total: int) -> None:
+                    status["progress"] = {"percent": 5 + int(90 * done / max(1, total)),
+                                          "label": f"{done} of {total} items", "done": done,
+                                          "total": total, "ceiling": 95}
+                    self._write_status(job_dir, status)
+
                 def build_pipeline(name: str, model_tag: str) -> PlannerPipeline:
                     chosen = self._planner_for(name, model_tag, request.timeout)
+                    if hasattr(chosen, "progress"):
+                        chosen.progress = item_progress
                     if hasattr(chosen, "cancel_event"):
                         chosen.cancel_event = self.cancel_event(job_id)
                     return PlannerPipeline(
@@ -600,8 +629,24 @@ class JobManager:
                 "details": artifact.details,
             }
             not_drawn = int((status.get("coverage") or {}).get("not_drawn") or 0)
-            label = "artifact written" if not not_drawn else (
-                f"artifact written, {not_drawn} requested item(s) not drawn")
+            # A planner that routed item by item reports its own rows; those
+            # failures count the same way the audit's do.
+            step_total = len(requirement_rows)
+            # "verified" is the audit's word for a requirement that was drawn;
+            # "drawn" is the auto planner's. Both count as drawn here.
+            step_drawn = sum(1 for row in requirement_rows
+                             if row.get("state") in ("drawn", "verified"))
+            step_failed = step_total - step_drawn
+            if step_total:
+                not_drawn = max(not_drawn, step_failed)
+                status["items"] = {"total": step_total, "drawn": step_drawn, "failed": step_failed}
+            if step_total:
+                label = (f"artifact written, {step_drawn} of {step_total} items drawn"
+                         if not step_failed else
+                         f"artifact written, {step_drawn} of {step_total} items drawn, {step_failed} failed")
+            else:
+                label = "artifact written" if not not_drawn else (
+                    f"artifact written, {not_drawn} requested item(s) not drawn")
             status["progress"] = {"percent": 100, "label": label, "ceiling": 100, "verified": True}
             status["state"] = "partial" if not_drawn else "succeeded"
             status["stage"] = "done"

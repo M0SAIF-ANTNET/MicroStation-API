@@ -53,6 +53,7 @@ from ..routing import summary as routing_summary
 from ..routing.project import route_sections
 from ..runlog import RunLog
 from ..specification import UNITS, schema
+from ..knowledge import SpecError
 
 MAX_BODY = 2 * 1024 * 1024
 MAX_PROMPT_CHARS = 4000
@@ -224,6 +225,14 @@ class Handler(BaseHTTPRequestHandler):
             self._check_origin()
             if self.headers.get("X-Cadai-Csrf") != "1":
                 raise ApiError("this endpoint needs the dashboard's X-Cadai-Csrf header", 403)
+            if path == "/api/rules":
+                rule_id = (parse_qs(urlsplit(self.path).query).get("id") or [""])[0].strip()
+                if not rule_id:
+                    raise ApiError("send the rule id as ?id=", 400)
+                removed = self.manager.learned.remove(rule_id)
+                self.manager.rules.update(self.manager.learned.overrides())
+                self._json(200 if removed else 404, {"removed": removed, "state": self.manager.learned.to_dict()})
+                return
             if path.startswith("/api/jobs/"):
                 job_id = path[len("/api/jobs/"):].strip("/")
                 if not JOB_RE.fullmatch(job_id):
@@ -425,6 +434,7 @@ class Handler(BaseHTTPRequestHandler):
                              "progress": row.get("progress") or {},
                              "coverage": row.get("coverage"),
                              "route_note": row.get("route_note"),
+                             "items": row.get("items"),
                              "edits": row.get("edits"),
                              "subtasks": row.get("subtasks") or _section_rows(row),
                              "error": row.get("error")})
@@ -484,6 +494,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {"events": self.manager.log.tail(limit, job_id=job_id)})
                 return
             raise ApiError("not found", 404)
+        if path == "/api/rules":
+            self._json(200, self.manager.learned.to_dict())
+            return
         if path == "/api/model/probe":
             model = (query.get("model") or [""])[0].strip()
             local = self.config.get("network.local_model") or {}
@@ -621,6 +634,20 @@ class Handler(BaseHTTPRequestHandler):
                     "/api/company/archive"):
             return self._api_get(path, query)
         wants_async = (query.get("async") or ["0"])[0] in ("1", "true", "yes")
+        if path == "/api/rules":
+            payload = self._read_json()
+            rules = payload.get("rules") if isinstance(payload.get("rules"), dict) else {
+                key: payload[key] for key in ("min_text_height_mm", "default_layer", "min_line_length_mm",
+                                              "require_sheet", "units_allowed") if key in payload}
+            try:
+                entry = self.manager.learned.add(rules, job_id=str(payload.get("job_id") or ""),
+                                                 rating=payload.get("rating"), note=str(payload.get("note") or ""),
+                                                 item=str(payload.get("item") or ""))
+            except SpecError as exc:
+                raise ApiError(str(exc), 400) from exc
+            self.manager.rules.update(self.manager.learned.overrides())
+            self._json(200, {"saved": entry, "state": self.manager.learned.to_dict()})
+            return
         if path == "/api/jobs":
             payload = self._read_json()
             try:

@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Sequence
 
 from .geometry import bbox
+from .structure import StructureError, ask as ask_structure, layout as layout_structure
 from .planner.base import PlanRequest, PlannerError, PlannerResult
 from .requirements import build, extract, split_items, states_geometry
 
@@ -128,6 +129,9 @@ class AutoPlanner:
     models: Sequence[str] = ()
     planner_for: Callable[[str], Any] | None = None
     log: Any = None
+    # Called after each item with (done, total), so the card can show real work
+    # instead of a stage index.
+    progress: Callable[[int, int], None] | None = None
     steps: list[dict] = field(default_factory=list)
 
     def _model_planner(self, tag: str):
@@ -154,7 +158,7 @@ class AutoPlanner:
         notes: list[str] = []
         pending: list[tuple[dict, str]] = []
 
-        for item in items:
+        for position, item in enumerate(items):
             ops, why = drawable_ops(item["text"], item["index"])
             if ops:
                 operations.extend(ops)
@@ -163,6 +167,8 @@ class AutoPlanner:
                              "route": "deterministic", "reason": ""})
             else:
                 pending.append((item, why))
+            if self.progress is not None:
+                self.progress(position + 1, len(items))
 
         if pending and not tags:
             for item, why in pending:
@@ -179,7 +185,7 @@ class AutoPlanner:
                 title = f"{item['text'][:96]} - {tag}"
                 try:
                     raw = self._ask(tag, item, region, request)
-                except PlannerError as exc:
+                except (PlannerError, StructureError) as exc:
                     rows.append({"id": f"item-{item['index']}", "item": item["index"], "title": title,
                                  "state": "failed", "route": "local_model",
                                  "reason": f"{why}; the model could not draw it: {exc}"[:300]})
@@ -194,10 +200,21 @@ class AutoPlanner:
                 operations.extend(raw)
                 rows.append({"id": f"item-{item['index']}", "item": item["index"], "title": title,
                              "state": "drawn", "route": "local_model", "reason": why})
+                if self.progress is not None:
+                    self.progress(len([row for row in rows if row["state"] == "drawn"]) +
+                                  sum(1 for row in rows if row["state"] == "drawn"), len(items))
 
+        drawn_rows = [row for row in rows if row["state"] == "drawn"]
+        failed_rows = [row for row in rows if row["state"] != "drawn"]
         if not operations:
             raise PlannerError("no item could be drawn: " + "; ".join(
-                f"#{row['item']}: {row['reason']}" for row in rows if row["state"] != "drawn")[:600])
+                f"#{row['item']}: {row['reason']}" for row in failed_rows)[:600])
+        # A sheet with most of its items missing is not a drawing, however many
+        # operations survived: say so instead of writing it.
+        if len(drawn_rows) < max(1, len(rows) / 2):
+            raise PlannerError(
+                f"only {len(drawn_rows)} of {len(rows)} item(s) could be drawn, so nothing usable was "
+                "produced: " + "; ".join(f"#{row['item']}: {row['reason']}" for row in failed_rows)[:500])
 
         self.steps = rows
         drawn = sum(1 for row in rows if row["state"] == "drawn")
@@ -214,19 +231,14 @@ class AutoPlanner:
         return PlannerResult(raw=spec, planner=NAME, model=", ".join(used) or None, notes=notes, steps=rows)
 
     def _ask(self, tag: str, item: dict, region: tuple[float, float, float, float], request: PlanRequest):
-        x0, y0, x1, y1 = region
-        prompt = (
-            f"Draw one item of a larger sheet. Units: {request.units or 'mm'}.\n"
-            f"Keep every element inside the rectangle x={x0:.0f} y={y0:.0f} to x={x1:.0f} y={y1:.0f}. "
-            f"Nothing may fall outside it: another planner owns the rest of the sheet.\n"
-            f"Item: {item['text']}\n"
-            "Return only the operations for this item.")
+        """Ask for the structure of one item, then place it here.
+
+        The model is not asked for coordinates: it answers what the elements are
+        and what connects to what, and this module decides where each one goes.
+        """
         planner = self._model_planner(tag)
-        result = planner.plan(PlanRequest(prompt=prompt, units=request.units or "mm",
-                                          capabilities=request.capabilities,
-                                          max_operations=request.max_operations))
-        raw = result.raw if isinstance(result.raw, dict) else {}
-        return list(raw.get("operations") or [])
+        structure = ask_structure(planner, item["text"], timeout=int(request.rules.get("timeout") or 0))
+        return layout_structure(structure, region)
 
 
 def _names_a1(prompt: str) -> bool:

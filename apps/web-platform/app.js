@@ -90,6 +90,9 @@ function fitView() {
   view.scale = 1; view.x = 0; view.y = 0;
   applyView();
 }
+// The viewer script drives the same transform, so the state is shared here
+// rather than duplicated there.
+window.cadaiView = { view, applyView, fitView };
 function zoomAt(factor, clientX, clientY) {
   const rect = $("canvas-wrap").getBoundingClientRect();
   const px = clientX - rect.left - rect.width / 2;
@@ -168,7 +171,7 @@ function openTab(name) {
 document.querySelectorAll(".tab[data-pane]").forEach((button) => {
   button.addEventListener("click", () => {
     document.querySelectorAll(".tab[data-pane]").forEach((other) => other.classList.toggle("on", other === button));
-    ["provider", "storage", "references"].forEach((name) => { $("pane-" + name).hidden = name !== button.dataset.pane; });
+    ["provider", "storage", "references", "models", "rules"].forEach((name) => { $("pane-" + name).hidden = name !== button.dataset.pane; });
   });
 });
 $("open-settings").addEventListener("click", () => $("settings").showModal());
@@ -221,11 +224,14 @@ function renderStatusBar() {
   $("st-ops").textContent = summary.op_count ? `items: ${summary.op_count}` : "";
   const coverage = job.coverage && job.coverage.applicable ? job.coverage : null;
   const counts = (coverage && coverage.counts) || {};
+  const itemCounts = job.items || null;
   $("st-coverage").textContent = coverage
     ? `requested: ${counts.verified || 0}/${counts.requested || 0} drawn` +
       (coverage.not_drawn ? ` - ${coverage.not_drawn} not drawn` : "")
-    : "";
-  $("st-coverage").className = coverage && coverage.not_drawn ? "warn-text" : "";
+    : itemCounts ? `items: ${itemCounts.drawn}/${itemCounts.total} drawn` +
+      (itemCounts.failed ? ` - ${itemCounts.failed} failed` : "") : "";
+  $("st-coverage").className = (coverage && coverage.not_drawn) || (itemCounts && itemCounts.failed)
+    ? "warn-text" : "";
   const page = state.formats && state.formats.page;
   $("st-sheet").textContent = page && page.width_mm
     ? `sheet: ${page.width_mm} x ${page.height_mm} mm${page.exact ? "" : " (unitless, 1 unit = 1 mm)"}` : "";
@@ -304,6 +310,9 @@ function renderJobs(list) {
            ${progress.verified ? " - artifact written" : ""}</span></div>`);
     const skipped = job.sections_skipped ? ` - ${job.sections_skipped} section(s) not run` : "";
     const cov = job.coverage && job.coverage.applicable ? job.coverage : null;
+    const counts = job.items || null;
+    const itemLine = counts ? `<br><span class="why${counts.failed ? " bad-text" : ""}">items ${counts.drawn}/${counts.total} drawn` +
+      (counts.failed ? `, ${counts.failed} failed` : "") + `</span>` : "";
     const covLine = cov ? `<br><span class="why${cov.not_drawn ? " bad-text" : ""}">items ${(cov.counts || {}).verified || 0}/${(cov.counts || {}).requested || 0} drawn` +
       (cov.not_drawn ? `: ${(cov.items || []).map((row) => `#${row.index}`).join(", ")} not drawn` : "") +
       `</span>` : "";
@@ -323,10 +332,24 @@ function renderJobs(list) {
         ${reason ? `<br><span class="why">${esc(reason)}</span>` : ""}
         ${job.state === "running" ? `<br>${esc(job.stage_detail || job.stage)} (${esc(ago(job.stage_at || queue.started_at || job.created_at))} in stage)` : ""}
         ${job.route_note ? `<br><span class="why">${esc(job.route_note)}</span>` : ""}
+        ${itemLine}
         ${covLine}
         ${job.edits ? `<br>Revision of ${esc(job.edits)}` : ""}
         ${job.error ? `<br><span class="why bad-text">${esc(String(job.error).slice(0, 180))}</span>` : ""}</div>
       ${subs}
+      ${OPEN_STATES.has(job.state) ? "" : `<details class="feedback" data-fb="${esc(job.job_id)}"${(window.cadaiFeedbackNote || {})[job.job_id] ? " open" : ""}>
+        <summary>Rate this drawing</summary>
+        <div class="fb-grid">
+          <label>Rating
+            <select data-fb-rating><option value="5">5 - right</option><option value="4">4</option>
+              <option value="3">3</option><option value="2">2</option><option value="1">1 - wrong</option></select></label>
+          <label>Text at least (mm)<input type="number" step="0.1" min="0.5" max="100" data-fb-text placeholder="keep"></label>
+          <label>Layer<input data-fb-layer dir="ltr" placeholder="keep"></label>
+        </div>
+        <label class="fb-note">What was wrong<input data-fb-note placeholder="optional"></label>
+        <button class="secondary" type="button" data-fb-save>Save as a rule for every later drawing</button>
+        <p class="status" data-fb-status>${esc((window.cadaiFeedbackNote || {})[job.job_id] || "")}</p>
+      </details>`}
       <div class="card-actions">
         <button class="ghost" type="button" data-edit="${esc(job.job_id)}" ${OPEN_STATES.has(job.state) ? "disabled" : ""}>Edit</button>
         <button class="ghost del" type="button" data-del="${esc(job.job_id)}">Delete</button>

@@ -228,46 +228,57 @@ def expand_dimension(op: Mapping[str, Any], *, text_height: float, default_offse
     return primitives
 
 
+def _tagged(primitives: list[dict], origin: Mapping[str, Any]) -> list[dict]:
+    """Give every primitive the operation it came from, so a viewer can point back."""
+    for prim in primitives:
+        prim.update(origin)
+    return primitives
+
+
 def compile_spec(spec: Spec, *, library: Mapping[str, Any] | None = None) -> list[dict]:
     """Turn a validated spec into ordered primitives. Raises SpecError when a symbol is unknown."""
     to_mm = UNITS_TO_MM.get(spec.units, 1.0)
     default_text = MM_TEXT_HEIGHT / to_mm
     default_offset = MM_DIMENSION_OFFSET / to_mm
     primitives: list[dict] = []
-    for op in spec.operations:
+    for index, op in enumerate(spec.operations):
         kind = op["op"]
         layer = _layer(op)
+        origin = {"requirement": op.get("requirement") or "", "operation": index}
         if kind == "line":
-            primitives.append({"kind": "line", "x1": op["x1"], "y1": op["y1"], "x2": op["x2"], "y2": op["y2"], "layer": layer})
+            primitives.append({"kind": "line", "x1": op["x1"], "y1": op["y1"], "x2": op["x2"], "y2": op["y2"], "layer": layer, **origin})
         elif kind == "rectangle":
-            primitives.extend(expand_rectangle(op))
+            primitives.extend(_tagged(expand_rectangle(op), origin))
         elif kind == "circle":
-            primitives.append({"kind": "circle", "cx": op["cx"], "cy": op["cy"], "radius": op["radius"], "layer": layer})
+            primitives.append({"kind": "circle", "cx": op["cx"], "cy": op["cy"], "radius": op["radius"], "layer": layer, **origin})
         elif kind == "arc":
-            primitives.extend(expand_arc(op))
+            primitives.extend(_tagged(expand_arc(op), origin))
         elif kind == "semicircle":
-            primitives.extend(expand_semicircle(op))
+            primitives.extend(_tagged(expand_semicircle(op), origin))
         elif kind == "slot":
-            primitives.extend(expand_slot(op))
+            primitives.extend(_tagged(expand_slot(op), origin))
         elif kind == "bolt_circle":
-            primitives.extend(expand_bolt_circle(op))
+            primitives.extend(_tagged(expand_bolt_circle(op), origin))
         elif kind == "rounded_rectangle":
-            primitives.extend(expand_rounded_rectangle(op))
+            primitives.extend(_tagged(expand_rounded_rectangle(op), origin))
         elif kind == "dimension":
-            primitives.extend(expand_dimension(op, text_height=default_text, default_offset=default_offset))
+            primitives.extend(_tagged(expand_dimension(op, text_height=default_text,
+                                                       default_offset=default_offset), origin))
         elif kind == "polyline":
             points = [list(point) for point in op["points"]]
             if op.get("closed") and points[0] != points[-1]:
                 points.append(list(points[0]))
-            primitives.append({"kind": "polyline", "points": points, "closed": bool(op.get("closed")), "layer": layer})
+            primitives.append({"kind": "polyline", "points": points, "closed": bool(op.get("closed")),
+                               "layer": layer, **origin})
         elif kind == "text":
             if "height" not in op:
                 raise SpecError("text operations need a height; the rules step sets one from the company minimum.")
             primitives.append({"kind": "text", "x": op["x"], "y": op["y"], "value": op["value"],
-                               "height": op["height"], "rotation": op.get("rotation", 0), "layer": layer})
+                               "height": op["height"], "rotation": op.get("rotation", 0), "layer": layer,
+                               **origin})
         elif kind == "symbol":
             from .symbols import expand_symbol  # local import keeps geometry dependency-free
-            primitives.extend(expand_symbol(op, library or {}))
+            primitives.extend(_tagged(expand_symbol(op, library or {}), origin))
         else:  # pragma: no cover - guarded by specification.normalize_operation
             raise SpecError(f"unsupported operation {kind!r}.")
     return primitives

@@ -210,3 +210,28 @@ body[data-view="start"] #prompt{min-height:120px}
 .subtasks summary{cursor:pointer;color:var(--muted)}
 .subtask{padding:3px 0;border-top:1px solid var(--line)}
 .subtask .mono{font-family:ui-monospace,monospace}
+
+/* -- drawing viewer --------------------------------------------------- */
+.viewer-selected { stroke: #ff5d5d !important; stroke-width: 1.2 !important; }
+.viewer-measure-line { stroke: #ffd166; stroke-width: 0.6; stroke-dasharray: 3 2; }
+.viewer-measure-text { fill: #ffd166; font-family: monospace; font-size: 5px; }
+.viewer-panel { border-top: 1px solid #223; background: #0e141c; }
+.viewer-panel > summary { cursor: pointer; padding: 6px 12px; font-size: 12px; color: #9fb3c8; }
+.viewer-body { padding: 0 12px 10px; display: grid; gap: 8px; }
+.viewer-props, .viewer-measure { font-size: 12px; color: #cfe0ef; font-family: monospace; }
+.viewer-layers { display: flex; gap: 14px; font-size: 12px; }
+.viewer-elements { list-style: none; margin: 0; padding: 0; max-height: 160px; overflow: auto; font-size: 11px; }
+.viewer-elements li { padding: 2px 4px; cursor: pointer; border-bottom: 1px solid #18222e; color: #9fb3c8; }
+.viewer-elements li:hover { background: #16202b; color: #e6f0f8; }
+.viewer-elements li.on { background: #1d2a3a; color: #fff; }
+
+.models-list { list-style: none; margin: 8px 0; padding: 0; font-size: 12px; }
+.models-list li { display: flex; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid #18222e; }
+.models-list li .ghost { margin-left: auto; }
+
+details.feedback { margin: 6px 0; font-size: 12px; }
+details.feedback summary { cursor: pointer; color: #8fb4d8; }
+.fb-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 6px 0; }
+.fb-grid label, .fb-note { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: #9fb3c8; }
+.fb-grid input, .fb-grid select, .fb-note input { padding: 4px 6px; }
+.fb-note { margin-bottom: 6px; }

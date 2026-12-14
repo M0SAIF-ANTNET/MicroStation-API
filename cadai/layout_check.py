@@ -18,6 +18,7 @@ request meant: a dense drawing is not a wrong drawing.
 """
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Mapping, Sequence
 
@@ -196,12 +197,77 @@ def sheet_problems(operations: Sequence[Mapping[str, Any]], *, prompt: str = "",
     return out
 
 
+def nonsense(operations: Sequence[Mapping[str, Any]],
+             page: tuple[float, float] | None = None) -> list[str]:
+    """Elements whose geometry cannot mean anything on a sheet.
+
+    A model asked to lay out a sheet sometimes returns one element on its own:
+    a diagonal across the page, a zero-length line, a rectangle the size of the
+    page. Those are not drawing mistakes to be judged, they are arithmetic that
+    does not describe a shape, so they are refused before anything is merged.
+    """
+    out: list[str] = []
+    page_diagonal = math.hypot(*page) if page else None
+    axis = lambda a, b: abs(a[0] - b[0]) < 1e-6 or abs(a[1] - b[1]) < 1e-6
+    all_points: list[tuple[float, float]] = []
+    for op in operations:
+        all_points += _op_points(op)
+    for op in operations:
+        kind = _kind(op)
+        if kind == "line":
+            a = (float(op["x1"]), float(op["y1"]))
+            b = (float(op["x2"]), float(op["y2"]))
+            length = math.hypot(b[0] - a[0], b[1] - a[1])
+            if length < 1e-6:
+                out.append(f"a line from ({a[0]:g},{a[1]:g}) to itself")
+                continue
+            if page_diagonal and length > 0.9 * page_diagonal:
+                out.append(f"a line {length:.0f} mm long, longer than the page diagonal")
+                continue
+            if (page_diagonal and length > 0.25 * page_diagonal and not axis(a, b)
+                    and not _near_any(a, all_points, a, b) and not _near_any(b, all_points, a, b)):
+                out.append(f"a floating diagonal from ({a[0]:g},{a[1]:g}) to ({b[0]:g},{b[1]:g}) "
+                           "with nothing at either end")
+        elif kind == "rectangle":
+            width, height = float(op["width"]), float(op["height"])
+            if width <= 1e-6 or height <= 1e-6:
+                out.append(f"a rectangle {width:g} x {height:g} mm at "
+                           f"({float(op['x']):g},{float(op['y']):g})")
+            elif page and (width > page[0] + SHEET_TOLERANCE or height > page[1] + SHEET_TOLERANCE):
+                out.append(f"a rectangle {width:g} x {height:g} mm, larger than the page")
+        elif kind in ("circle", "arc", "semicircle"):
+            radius = float(op.get("radius") or 0.0)
+            if radius <= 1e-6:
+                out.append(f"a circle of radius {radius:g} mm")
+            elif page and radius > max(page) / 2:
+                out.append(f"a circle of radius {radius:g} mm, larger than the page")
+        elif kind == "text":
+            if not str(op.get("value") or "").strip():
+                out.append("an empty label")
+    return out
+
+
+def _near_any(point: tuple[float, float], points: Sequence[tuple[float, float]],
+              a: tuple[float, float], b: tuple[float, float], tol: float = 3.0) -> bool:
+    """Is this endpoint within tol of any point that is not its own line's ends?"""
+    for other in points:
+        if abs(other[0] - a[0]) < 1e-9 and abs(other[1] - a[1]) < 1e-9:
+            continue
+        if abs(other[0] - b[0]) < 1e-9 and abs(other[1] - b[1]) < 1e-9:
+            continue
+        if math.hypot(other[0] - point[0], other[1] - point[1]) <= tol:
+            return True
+    return False
+
+
 def problems(operations: Sequence[Mapping[str, Any]], *, prompt: str = "",
              sheet: Mapping[str, Any] | None = None, declared: Mapping[str, Any] | None = None,
              check_sheet: bool = True) -> list[str]:
     """What makes this plan unreadable as a drawing, in the order to fix it."""
+    page = asked_sheet(prompt, sheet)
     out: list[str] = (list(sheet_problems(operations, prompt=prompt, sheet=sheet, declared=declared))
                       if check_sheet else [])
+    out.extend(nonsense(operations, page))
     pile = piled_labels(operations)
     if pile:
         out.append(f"{len(pile)} label(s) are drawn on top of each other, first: {pile[0]}")

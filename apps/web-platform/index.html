@@ -41,6 +41,14 @@
         <button class="tool" id="btn-fit" type="button" title="Fit the sheet to the window">Fit</button>
         <button class="tool" id="btn-sheet" type="button" title="Show the whole sheet">Whole sheet</button>
       </div>
+      <div class="tool-group" aria-label="Viewer">
+        <button class="tool" id="viewer-1to1" type="button" title="Actual size: 1 mm on the sheet is 1 mm on screen">1:1</button>
+        <button class="tool" id="viewer-fit" type="button" title="Fit the sheet">Fit</button>
+        <button class="tool on" id="viewer-grid-toggle" type="button" title="Show a 10 mm grid">Grid</button>
+        <button class="tool on" id="viewer-snap-toggle" type="button" title="Snap to the grid">Snap</button>
+        <button class="tool" id="viewer-measure-mode" type="button" title="Click two points to measure">Measure</button>
+        <button class="tool" id="viewer-clear" type="button" title="Clear selection and measurement">Clear</button>
+      </div>
       <div class="stage-title" id="stage-title">No drawing yet</div>
       <div class="tool-group export-group" aria-label="Export">
         <span class="tool-label">Export</span>
@@ -63,6 +71,18 @@
       <span class="grow"></span><button class="ghost" id="cancel-job" type="button" hidden>Cancel run</button><span id="st-queue"></span>
     </div>
     <p class="export-note" id="export-note"></p>
+    <details class="viewer-panel">
+      <summary>Selection, layers and elements <span class="muted" id="viewer-count"></span></summary>
+      <div class="viewer-body">
+        <div class="viewer-props" id="viewer-props">Nothing selected. Click an element on the sheet.</div>
+        <div class="viewer-measure" id="viewer-measure"></div>
+        <div class="viewer-layers">
+          <label class="check"><input id="viewer-geometry" type="checkbox" checked> Geometry</label>
+          <label class="check"><input id="viewer-text" type="checkbox" checked> Text</label>
+        </div>
+        <ul class="viewer-elements" id="viewer-elements"></ul>
+      </div>
+    </details>
   </section>
 
   <aside class="inspector" aria-label="Controls">
@@ -169,6 +189,27 @@
     <button class="tab on" data-pane="provider" type="button">Provider</button>
     <button class="tab" data-pane="storage" type="button">Company archive</button>
     <button class="tab" data-pane="references" type="button">References</button>
+    <button class="tab" data-pane="models" type="button">Models</button>
+    <button class="tab" data-pane="rules" type="button">Rules</button>
+  </div>
+
+  <div class="pane" id="pane-rules" hidden>
+    <p class="muted">Rules saved from your feedback. Each one is applied by the drawing engine to every later
+      job in this project, not suggested to the model.</p>
+    <ul class="models-list" id="rules-list"></ul>
+    <p class="status" id="rules-status"></p>
+  </div>
+
+  <div class="pane" id="pane-models" hidden>
+    <p class="muted">Auto sends each item that needs a model to one of these tags, in order.</p>
+    <div class="row2">
+      <div><label for="models-add-input">Add a local model tag</label>
+        <input id="models-add-input" dir="ltr" placeholder="qwen2.5-coder:7b"></div>
+      <div class="align-end"><button class="secondary" id="models-add" type="button">Add</button>
+        <button class="ghost" id="models-discover" type="button">List installed</button></div>
+    </div>
+    <ul class="models-list" id="models-list"></ul>
+    <p class="status" id="models-status"></p>
   </div>
 
   <div class="pane" id="pane-provider">
@@ -229,5 +270,8 @@
 </dialog>
 
 <script src="app.js"></script>
+<script src="viewer.js"></script>
+<script src="models.js"></script>
+<script src="feedback.js"></script>
 </body>
 </html>
