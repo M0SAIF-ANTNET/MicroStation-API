@@ -53,6 +53,16 @@ async function api(path, options) {
   }
   return body;
 }
+function dur(fromIso, toIso) {
+  const from = Date.parse(fromIso || "");
+  const to = Date.parse(toIso || "");
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) return "";
+  const seconds = Math.round((to - from) / 1000);
+  if (seconds < 60) return seconds + "s";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return minutes + "m " + (seconds % 60) + "s";
+  return Math.floor(minutes / 60) + "h " + (minutes % 60) + "m";
+}
 function ago(iso) {
   if (!iso) return "";
   const then = Date.parse(iso);
@@ -204,7 +214,8 @@ function renderStatusBar() {
   const stageText = stageEntry?.detail || (job.state === "queued" ? "Waiting in queue" : job.stage || "");
   const stillWaiting = active && job.stage === "plan" && Date.now() - Date.parse(since) >= 60000;
   $("st-stage").textContent = active ? `${stageText} (${ago(since)} in stage)` +
-    (stillWaiting ? " - no stage change yet; you can cancel" : "") : (job.stage || "");
+    (stillWaiting ? " - no stage change yet; you can cancel" : "")
+    : [job.stage || "", job.route_note || ""].filter(Boolean).join(" - ");
   $("st-units").textContent = job.units ? "units: " + job.units : "";
   const summary = job.spec_summary || {};
   $("st-ops").textContent = summary.op_count ? `items: ${summary.op_count}` : "";
@@ -279,9 +290,10 @@ function renderJobs(list) {
   $("jobs-note").textContent = open ? `${open} active` : "";
   $("jobs").innerHTML = jobs.length ? jobs.map((job) => {
     const queue = job.queue || {};
+    const took = dur(queue.started_at || job.created_at, queue.finished_at || job.finished_at);
     const elapsed = job.state === "queued" ? `waiting ${ago(queue.queued_at || job.created_at)}`
       : job.state === "running" ? `running ${ago(queue.started_at || job.created_at)}`
-        : `finished in ${ago(queue.finished_at || job.created_at)}`;
+        : `finished in ${took || "under a second"}`;
     const reason = job.state === "queued" && queue.queue_reason ? queue.queue_reason : "";
     const progress = job.progress || {};
     const bar = job.state === "queued"
@@ -310,6 +322,7 @@ function renderJobs(list) {
       <div class="s">${esc(job.backend || "")} - ${esc(job.kind || "job")} - ${esc(elapsed)}${esc(skipped)}
         ${reason ? `<br><span class="why">${esc(reason)}</span>` : ""}
         ${job.state === "running" ? `<br>${esc(job.stage_detail || job.stage)} (${esc(ago(job.stage_at || queue.started_at || job.created_at))} in stage)` : ""}
+        ${job.route_note ? `<br><span class="why">${esc(job.route_note)}</span>` : ""}
         ${covLine}
         ${job.edits ? `<br>Revision of ${esc(job.edits)}` : ""}
         ${job.error ? `<br><span class="why bad-text">${esc(String(job.error).slice(0, 180))}</span>` : ""}</div>

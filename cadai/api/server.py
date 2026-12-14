@@ -424,6 +424,7 @@ class Handler(BaseHTTPRequestHandler):
                              "sections_skipped": len(row.get("sections_skipped") or []),
                              "progress": row.get("progress") or {},
                              "coverage": row.get("coverage"),
+                             "route_note": row.get("route_note"),
                              "edits": row.get("edits"),
                              "subtasks": row.get("subtasks") or _section_rows(row),
                              "error": row.get("error")})

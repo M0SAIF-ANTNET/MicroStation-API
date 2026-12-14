@@ -36,6 +36,11 @@ WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
 TOL = 0.01      # a coordinate the request wrote is expected exactly
 NEAR = 0.5      # a shape half a millimetre off is still the shape that was asked for
 MAX_REQUIREMENTS = 120
+# A coordinate pair or a size, written the way the composer reads them. Used to
+# tell "this request states its own geometry" from "this request states an
+# intention and expects someone else to lay it out".
+GEOMETRY = re.compile(r"\(\s*-?\d+(?:\.\d+)?\s*[,;،]\s*-?\d+(?:\.\d+)?\s*\)"
+                      r"|\d+(?:\.\d+)?\s*[x×]\s*\d+(?:\.\d+)?")
 
 RECT_AT = re.compile(r"(?:rect(?:angle)?\s+)?(\d+(?:\.\d+)?)\s*[x\u00d7]\s*(\d+(?:\.\d+)?)\s*"
                      r"(?:mm\s*)?at\s*\(\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*\)", re.I)
@@ -83,6 +88,17 @@ class Requirement:
     def to_dict(self) -> dict:
         return {"id": self.id, "item": self.index, "kind": self.kind, "text": self.text,
                 "params": dict(self.params), "refs": list(self.refs), "needs_input": self.needs_input}
+
+
+def states_geometry(prompt: str) -> bool:
+    """Does the request carry a point or a size of its own?
+
+    The requirement executor and the rule parser both read numbers. A request
+    with no numbers anywhere in it cannot be laid out by code, and pretending
+    otherwise is how a sheet of stacked lines gets drawn: this is the question
+    the router asks before choosing a planner.
+    """
+    return bool(GEOMETRY.search(QUOTED.sub("", prompt or "")))
 
 
 def split_items(prompt: str) -> list[dict]:

@@ -11,6 +11,7 @@ from typing import Any, Mapping, Sequence
 
 from ..backends.base import ALL_KINDS, CapabilityError
 from ..geometry import compile_spec
+from ..layout_check import problems as layout_problems
 from ..knowledge import RuleReport, apply_rules
 from ..specification import Spec, SpecError
 from ..requirements import extract as extract_requirements, split_items
@@ -148,6 +149,13 @@ class PlannerPipeline:
                 ignored = intent.check(request.prompt, adjusted)
                 if ignored:
                     raise SpecError(ignored)
+                # A spec can be valid and still not be a drawing: every element on
+                # one line, every label on top of another. That is what a model
+                # returns when it was asked to lay out a sheet by itself, so it is
+                # fed back like any other rejected plan instead of being shown.
+                unreadable = layout_problems(adjusted.operations)
+                if unreadable:
+                    raise SpecError("the plan is not a usable drawing: " + "; ".join(unreadable))
                 primitives = compile_spec(adjusted, library=self.library)
                 missing = {prim["kind"] for prim in primitives} - set(request.capabilities)
                 if missing:

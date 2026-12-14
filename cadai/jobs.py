@@ -23,6 +23,7 @@ from .geometry import bbox, compile_spec, counts
 from .knowledge import RuleReport, apply_rules, load_rules
 from .netguard import OfflineViolation
 from .coverage import audit as audit_coverage
+from .requirements import split_items, states_geometry
 from .coverage import summary as coverage_summary
 from .planner import PlannerCancelled, PlannerError, PlannerPipeline, build_planner
 from .planner.repair import complete as repair_plan
@@ -31,6 +32,46 @@ from .runlog import RunLog
 from .specification import Spec, SpecError
 
 STATES = ("planned", "running", "succeeded", "partial", "cancelled", "failed")
+# Planners that lay a sheet out from the text alone: they read numbers, not
+# intent, so a request that states no coordinates cannot go to them.
+NO_MODEL_PLANNERS = ("rule_based", "rules", "offline")
+ROUTE_LABELS = {"requirement_executor": "deterministic", "rule_based": "deterministic",
+                "ollama": "local_model", "openai_compatible": "local_model",
+                "supplied_spec": "supplied spec"}
+
+
+def route_request(request: "JobRequest", config) -> dict:
+    """Which planner draws this request, and what happens if it cannot.
+
+    The router used to key on one question: does the prompt contain an
+    enumerated item? That answers "can the requirement executor read this", and
+    it says nothing about "can anything here be laid out from numbers". A prose
+    request with no coordinate in it was handed to the parser that reads
+    numbers, which drew what it could and left the rest looking like a pile of
+    lines.
+
+    A numbered request is the engineer saying "execute these items", so it keeps
+    its old path: the requirement executor, or a named failure with the item
+    that could not be read. A request that states no geometry at all and is not
+    numbered has no such path: the no-model parser is tried once, and when it
+    cannot read the request the app sends it to the local model itself and says
+    so on the card, instead of leaving the engineer to move a dropdown.
+    """
+    planner = (request.planner or config.get("planner.default", "rule_based")).strip().lower()
+    numbered = bool(split_items(request.prompt))
+    geometry = states_geometry(request.prompt)
+    decision = {"planner": planner, "numbered": numbered, "geometry": geometry,
+                "detect_numbered": True, "fallback_model": "", "hint": ""}
+    if numbered or geometry or planner not in NO_MODEL_PLANNERS:
+        return decision
+    model = (request.model or config.get("project.model") or "").strip()
+    decision["fallback_model"] = model
+    if not model:
+        decision["hint"] = (
+            " This request states no coordinates, so the no-model parser cannot lay it out, and no local "
+            "model tag is set either: type a model tag from `ollama list` in Draw, or give each item its "
+            "own geometry, for example: rectangle 90x60 at (30,300).")
+    return decision
 
 
 class JobCancelled(RuntimeError):
@@ -128,7 +169,12 @@ class JobManager:
 
     def _planner_for(self, name: str, model: str, timeout: int = 0):
         if self._planner_override is not None:
-            return self._planner_override
+            if isinstance(self._planner_override, Mapping):
+                chosen = self._planner_override.get((name or "").strip().lower())
+                if chosen is not None:
+                    return chosen
+            else:
+                return self._planner_override
         planner = build_planner(name or self.config.get("planner.default", "rule_based"), self.config)
         if model and hasattr(planner, "model"):
             planner.model = model
@@ -208,11 +254,11 @@ class JobManager:
         planner = (request.planner or self.config.get("planner.default", "rule_based")).strip().lower()
         if backend in ("microstation_v8i", "v8i", "microstation", "microstation-v8i"):
             return "v8i"
-        from .requirements import split_items
-        if split_items(request.prompt):
-            return "local"
-        if planner == "ollama":
+        routed = route_request(request, self.config)
+        if routed["planner"] == "ollama":
             return "ollama"
+        if routed["numbered"] and routed["geometry"]:
+            return "local"
         return "local"
 
     def cancel_event(self, job_id: str) -> threading.Event:
@@ -250,7 +296,8 @@ class JobManager:
         job_dir.mkdir(parents=True, exist_ok=False)
         started = _now()
         backend_name = (request.backend or self.config.get("backend.default", "svg")).strip().lower()
-        planner_name = (request.planner or self.config.get("planner.default", "rule_based")).strip().lower()
+        routed = route_request(request, self.config)
+        planner_name = routed["planner"]
         status: dict[str, Any] = {
             "job_id": job_id,
             "state": "queued",
@@ -263,7 +310,11 @@ class JobManager:
             "progress": {"percent": 0, "label": "queued", "ceiling": 95},
             "backend": backend_name,
             "planner": planner_name,
-            "model": request.model or None,
+            "model": routed.get("model") or request.model or None,
+            "route": {"numbered": routed["numbered"], "geometry": routed["geometry"],
+                      "detect_numbered": routed["detect_numbered"],
+                      "fallback_model": routed["fallback_model"], "hint": routed["hint"]},
+            "route_note": "",
             "planner_timeout": int(request.timeout) if request.timeout else None,
             "units": request.units,
             "title": request.title or "",
@@ -313,6 +364,36 @@ class JobManager:
         self._write_status(job_dir, status)
         return self.run_job(job_id, job_dir, request, status)
 
+    def _write_steps(self, job_dir: Path, status: dict, requirement_rows: list[dict] | None = None) -> None:
+        """One step list for every job, whichever planner drew it.
+
+        A job that drew from requirements lists them, one row each. A job that
+        went to a model has no requirement rows and used to show an empty card:
+        it lists the stages it actually ran, each with the route that ran it and
+        its own state, so both paths read the same way.
+        """
+        rows = list(requirement_rows or [])
+        if not rows:
+            actual = ROUTE_LABELS.get((status.get("spec_summary") or {}).get("planner"), "not recorded")
+            for row in status.get("stages") or []:
+                name = str(row.get("stage") or "")
+                detail = str(row.get("detail") or "")
+                rows.append({"id": f"stage:{name}", "item": None,
+                             "title": f"{name}: {detail}".strip(": "),
+                             "state": "done", "route": row.get("route") or actual, "reason": ""})
+            if rows and status.get("state") in ("failed", "cancelled"):
+                rows[-1]["state"] = status["state"]
+                rows[-1]["reason"] = str(status.get("error") or "")[:200]
+        if not rows and status.get("state") == "failed":
+            rows.append({"id": "stage:route", "item": None,
+                         "title": "route: no planner could lay this request out",
+                         "state": "failed", "route": "not run",
+                         "reason": str(status.get("error") or "")[:200]})
+        if rows:
+            status["subtasks"] = rows
+            (job_dir / "subtasks.json").write_text(json.dumps(rows, ensure_ascii=False, indent=2) + "\n",
+                                                  encoding="utf-8")
+
     def run_job(self, job_id: str, job_dir: Path, request: "JobRequest", status: dict) -> dict:
         backend_name = status["backend"]
         planner_name = status["planner"]
@@ -325,10 +406,12 @@ class JobManager:
             status["stage"] = name
             if name in milestones:
                 status["progress"] = {"percent": milestones[name], "label": name, "ceiling": 95}
-            status["stages"].append({"stage": name, "at": _now(), "detail": detail})
+            status["stages"].append({"stage": name, "at": _now(), "detail": detail,
+                                     "route": ROUTE_LABELS.get(status.get("planner"), "not recorded")})
             self._write_status(job_dir, status)
             self.log.event("stage", detail or name, job_id=job_id, **fields)
 
+        requirement_rows: list[dict] = []
         try:
             request_payload = {
                 "timeout": request.timeout,
@@ -361,32 +444,71 @@ class JobManager:
                                 "operations": spec.kinds(), "op_count": spec.op_count, "notes": [],
                                 "rules": rules_report.to_dict(), "context_used": []}
             else:
-                from .requirements import split_items
-                if split_items(request.prompt):
+                route = dict(status.get("route") or {})
+                numbered_geometry = bool(route.get("numbered") and route.get("geometry"))
+                if numbered_geometry:
                     stage("parse", "Reading numbered requirements (no model)")
                 else:
                     stage("plan", f"Planning with {planner_name}")
-                planner = self._planner_for(planner_name, request.model, request.timeout)
-                if hasattr(planner, "cancel_event"):
-                    planner.cancel_event = self.cancel_event(job_id)
-                pipeline = PlannerPipeline(
-                    planner,
-                    rules=self.rules,
-                    store=self.store,
-                    max_attempts=int(self.config.get("planner.max_attempts", 2)),
-                    retrieval_results=int(self.config.get("planner.retrieval_results", 2)),
-                    log=self.log,
-                    library=self.library,
-                )
-                job_plan = pipeline.plan(
-                    request.prompt,
-                    units=request.units,
-                    sheet=dict(request.sheet) if request.sheet else None,
-                    capabilities=capabilities,
-                    job_id=job_id,
-                )
+
+                def build_pipeline(name: str, model_tag: str) -> PlannerPipeline:
+                    chosen = self._planner_for(name, model_tag, request.timeout)
+                    if hasattr(chosen, "cancel_event"):
+                        chosen.cancel_event = self.cancel_event(job_id)
+                    return PlannerPipeline(
+                        chosen,
+                        rules=self.rules,
+                        store=self.store,
+                        max_attempts=int(self.config.get("planner.max_attempts", 2)),
+                        retrieval_results=int(self.config.get("planner.retrieval_results", 2)),
+                        log=self.log,
+                        library=self.library,
+                    )
+
+                def plan_with(name: str, model_tag: str, detect: bool):
+                    return build_pipeline(name, model_tag).plan(
+                        request.prompt,
+                        units=request.units,
+                        sheet=dict(request.sheet) if request.sheet else None,
+                        capabilities=capabilities,
+                        job_id=job_id,
+                        detect_numbered=detect,
+                    )
+
+                model_tag = request.model or status.get("model") or ""
+                try:
+                    job_plan = plan_with(planner_name, model_tag,
+                                         bool(route.get("detect_numbered", True)))
+                except PlannerCancelled:
+                    raise
+                except PlannerError as exc:
+                    fallback = str(route.get("fallback_model") or "")
+                    if not fallback:
+                        raise PlannerError(f"{exc}{route.get('hint') or ''}") from exc
+                    # The no-model parser has no geometry to work from. Send the
+                    # request to the local model here, say why on the card, and
+                    # keep both reasons if the model cannot draw it either.
+                    # Two lengths on purpose: the card gets one readable line, the
+                    # step list keeps the parser's own reason for the failed try.
+                    note = f"no coordinates in the request, so it went to the local model {fallback}"
+                    planner_name = "ollama"
+                    status["planner"] = planner_name
+                    status["model"] = fallback
+                    stage("route", note)
+                    status["route_note"] = note
+                    self.log.event("route", f"{note} (the no-model parser said: {exc})", job_id=job_id)
+                    try:
+                        job_plan = plan_with("ollama", fallback, False)
+                    except PlannerCancelled:
+                        raise
+                    except PlannerError as second:
+                        raise PlannerError(
+                            f"the local model {fallback} could not draw this request either: {second}. "
+                            f"The no-model parser had already failed on it: {exc}") from second
                 spec, primitives, rules_report = job_plan.spec, job_plan.primitives, job_plan.rules
                 plan_summary = job_plan.summary()
+                if status.get("route_note"):
+                    plan_summary["notes"] = [status["route_note"]] + list(plan_summary.get("notes") or [])
                 status["notes"] = list(job_plan.notes)
                 status["context_used"] = [item.get("id") for item in job_plan.context]
 
@@ -423,22 +545,17 @@ class JobManager:
 
             # Use the audit's atomic results and actual planner receipt, not a
             # suggested route. No subtask is counted as independently queued.
-            actual = {"requirement_executor": "deterministic", "rule_based": "deterministic",
-                      "ollama": "local_model", "openai_compatible": "local_model",
-                      "supplied_spec": "supplied spec"}.get(plan_summary.get("planner"), "not recorded")
+            actual = ROUTE_LABELS.get(plan_summary.get("planner"), "not recorded")
             items = {row["index"]: row["text"] for row in coverage_report.get("items", [])}
-            subtasks = []
             for row in coverage_report.get("requirements", []):
                 state = row["status"]
                 route = "not run" if state == "needs_input" else actual
                 reason = next((assertion["detail"] for assertion in row.get("assertions", [])
                                if not assertion["ok"]), "")
-                subtasks.append({"id": row["id"], "item": row["item"], "title": row["kind"].replace("_", " "),
-                                 "state": state, "route": route, "reason": reason or items.get(row["item"], "")})
-            if subtasks:
-                status["subtasks"] = subtasks
-                (job_dir / "subtasks.json").write_text(json.dumps(subtasks, ensure_ascii=False, indent=2) + "\n",
-                                                      encoding="utf-8")
+                requirement_rows.append({"id": row["id"], "item": row["item"],
+                                         "title": row["kind"].replace("_", " "),
+                                         "state": state, "route": route,
+                                         "reason": reason or items.get(row["item"], "")})
 
             (job_dir / "spec.json").write_text(spec.to_json(), encoding="utf-8")
             status["spec_summary"] = plan_summary
@@ -457,6 +574,7 @@ class JobManager:
                 status["state"] = "planned"
                 status["stage"] = "dry_run"
                 status["finished_at"] = _now()
+                self._write_steps(job_dir, status, requirement_rows)
                 self._write_status(job_dir, status)
                 self.log.event("job", "dry run finished, nothing drawn", job_id=job_id, primitives=len(primitives))
                 return status
@@ -481,6 +599,7 @@ class JobManager:
             status["state"] = "partial" if not_drawn else "succeeded"
             status["stage"] = "done"
             status["finished_at"] = _now()
+            self._write_steps(job_dir, status, requirement_rows)
             self._write_status(job_dir, status)
             self.log.event("job", "job succeeded", job_id=job_id, artifact=artifact.path.name,
                            bytes=status["artifact"]["bytes"])
@@ -497,6 +616,7 @@ class JobManager:
             status["progress"]["label"] = ("cancelled after the artifact was written" if written
                                            else "cancelled before any artifact was written")
             status["finished_at"] = _now()
+            self._write_steps(job_dir, status, requirement_rows)
             self._write_status(job_dir, status)
             self.log.event("job", "job cancelled", job_id=job_id, artifact_written=written)
             return status
@@ -505,6 +625,7 @@ class JobManager:
             status["stage"] = "failed"
             status["error"] = str(exc)
             status["finished_at"] = _now()
+            self._write_steps(job_dir, status, requirement_rows)
             self._write_status(job_dir, status)
             self.log.event("job", f"job failed: {exc}", job_id=job_id, level="error")
             return status
