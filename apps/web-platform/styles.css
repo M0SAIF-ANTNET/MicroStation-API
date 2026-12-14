@@ -214,6 +214,19 @@ body[data-view="start"] #prompt{min-height:120px}
 /* -- drawing viewer --------------------------------------------------- */
 .viewer-selected { stroke: #ff5d5d !important; stroke-width: 1.2 !important; }
 .viewer-measure-line { stroke: #ffd166; stroke-width: 0.6; stroke-dasharray: 3 2; }
+/* The point under the pointer while selecting: the snap point and the running
+   distance from the last click, so a click is never aimed blind. */
+.viewer-overlay, .viewer-overlay * { pointer-events: none; }
+.viewer-snap-point { fill: none; stroke: #4cc9f0; stroke-width: 0.8; }
+.viewer-snap-cross { stroke: #4cc9f0; stroke-width: 0.35; }
+.viewer-snap-line { stroke: #4cc9f0; stroke-width: 0.35; stroke-dasharray: 2 2; }
+.viewer-snap-text { fill: #4cc9f0; font-family: monospace; font-size: 5px; }
+.viewer-dim-line { stroke: #ffd166; stroke-width: 0.5; }
+.viewer-dim-text { fill: #ffd166; font-family: monospace; font-size: 5px; }
+.snap-readout { position: absolute; left: 12px; bottom: 12px; z-index: 6; padding: 4px 8px;
+  border-radius: 6px; background: rgba(10, 16, 24, 0.9); border: 1px solid #223;
+  color: #cfe0ef; font: 12px/1.35 monospace; pointer-events: none; white-space: pre; }
+.snap-readout[hidden] { display: none; }
 .viewer-measure-text { fill: #ffd166; font-family: monospace; font-size: 5px; }
 .viewer-panel { border-top: 1px solid #223; background: #0e141c; }
 .viewer-panel > summary { cursor: pointer; padding: 6px 12px; font-size: 12px; color: #9fb3c8; }

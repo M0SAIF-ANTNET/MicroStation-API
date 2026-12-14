@@ -122,7 +122,11 @@ class PlannerPipeline:
                 raise NumberedRequestError(f"Numbered request failed validation: {exc}. No model was called.") from exc
         feedback = ""
         last_error = ""
-        for attempt in range(1, self.max_attempts + 1):
+        # Auto routes each item from the request itself: a retry would re-read
+        # the same lines and, for the model items, pay for the same reply again.
+        # One attempt, then the per-item reasons are the answer.
+        attempts = 1 if getattr(self.planner, "name", "") == "auto" else self.max_attempts
+        for attempt in range(1, attempts + 1):
             try:
                 result: PlannerResult = self.planner.plan(request, feedback=feedback, **planner_kwargs) if feedback else self.planner.plan(request, **planner_kwargs)
             except PlannerError as exc:
@@ -184,4 +188,4 @@ class PlannerPipeline:
             return JobPlan(spec=adjusted, planner=result.planner, model=result.model, attempts=attempt,
                            notes=notes, rules=report, context=context, primitives=primitives,
                            steps=list(getattr(result, "steps", []) or []))
-        raise PlannerError(f"the plan was rejected {self.max_attempts} time(s). Last problem: {last_error}")
+        raise PlannerError(f"the plan was rejected {attempts} time(s). Last problem: {last_error}")

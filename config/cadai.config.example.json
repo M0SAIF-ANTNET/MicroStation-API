@@ -24,7 +24,9 @@
     "default": "rule_based",
     "max_attempts": 2,
     "retrieval_results": 2,
-    "timeout": 120
+    "timeout": 120,
+    "structure_timeout": 150,
+    "structure_budget": 480
   },
   "backend": {
     "default": "svg",

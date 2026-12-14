@@ -272,6 +272,53 @@ function renderStatusBar() {
     finally { cancel.disabled = false; }
   };
 }
+// -- feedback on a finished drawing -----------------------------------
+// What he typed into a feedback panel, kept by job so a rebuild of the job list
+// cannot lose it. The panel is open for a finished job, which is exactly when
+// other jobs are still polling, so a rebuild is the normal case, not a corner.
+function feedbackDraft(jobId) {
+  window.cadaiFeedbackDraft = window.cadaiFeedbackDraft || {};
+  return window.cadaiFeedbackDraft[jobId] || {};
+}
+function rememberFeedback(event) {
+  const box = event.target.closest && event.target.closest("details.feedback[data-fb]");
+  if (!box) return;
+  const read = (selector) => {
+    const node = box.querySelector(selector);
+    return node ? node.value : undefined;
+  };
+  window.cadaiFeedbackDraft = window.cadaiFeedbackDraft || {};
+  window.cadaiFeedbackDraft[box.dataset.fb] = {
+    rating: read("[data-fb-rating]"), text: read("[data-fb-text]"),
+    layer: read("[data-fb-layer]"), note: read("[data-fb-note]"),
+  };
+}
+document.addEventListener("input", rememberFeedback, true);
+document.addEventListener("change", rememberFeedback, true);
+
+function feedbackPanel(job) {
+  const id = job.job_id;
+  const draft = feedbackDraft(id);
+  const note = (window.cadaiFeedbackNote || {})[id] || "";
+  const wasOpen = note || (window.cadaiFeedbackOpen || {})[id];
+  const ratings = [["5", "5 - right"], ["4", "4"], ["3", "3"], ["2", "2"], ["1", "1 - wrong"]];
+  const rating = ratings.map(([value, text]) =>
+    `<option value="${value}"${(draft.rating || "5") === value ? " selected" : ""}>${text}</option>`).join("");
+  return `<details class="feedback" data-fb="${esc(id)}"${wasOpen ? " open" : ""}>
+        <summary>Rate this drawing</summary>
+        <div class="fb-grid">
+          <label>Rating
+            <select data-fb-rating>${rating}</select></label>
+          <label>Text at least (mm)<input type="number" step="0.1" min="0.5" max="100" data-fb-text
+            placeholder="keep" value="${esc(draft.text || "")}"></label>
+          <label>Layer<input data-fb-layer dir="ltr" placeholder="keep" value="${esc(draft.layer || "")}"></label>
+        </div>
+        <label class="fb-note">What was wrong<input data-fb-note placeholder="optional"
+          value="${esc(draft.note || "")}"></label>
+        <button class="secondary" type="button" data-fb-save>Save as a rule for every later drawing</button>
+        <p class="status" data-fb-status>${esc(note)}</p>
+      </details>`;
+}
 function jobBadge(job) {
   const queue = job.queue || {};
   if (job.state === "queued") return "queued";
@@ -311,8 +358,6 @@ function modelTag() {
 
 function renderJobs(list) {
   const jobs = list || [];
-  const expanded = new Map([...$("jobs").querySelectorAll("details.subtasks[open]")]
-    .map(node => [node.closest("[data-job]").dataset.job, node.scrollTop]));
   renderStartJobs(jobs);
   const open = jobs.filter((job) => OPEN_STATES.has(job.state)).length;
   const running = jobs.filter((job) => job.state === "running").length;
@@ -320,6 +365,17 @@ function renderJobs(list) {
   $("pill-pool").textContent = `running ${running} - queued ${queued}`;
   $("pill-pool").className = "pill " + (running + queued ? "warn" : "ok");
   $("jobs-note").textContent = open ? `${open} active` : "";
+  // The list is rebuilt on every poll, and a rebuild replaces every input in
+  // it. While the cursor is in one of its fields, leave the list alone: a poll
+  // that lands mid-sentence used to wipe the note he was typing, which is why
+  // the feedback panel opened but could not be typed into. What he typed is
+  // also kept in cadaiFeedbackDraft, so a rebuild after a blur restores it.
+  const active = document.activeElement;
+  if (active && $("jobs").contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName)) {
+    return;
+  }
+  const expanded = new Map([...$("jobs").querySelectorAll("details.subtasks[open]")]
+    .map(node => [node.closest("[data-job]").dataset.job, node.scrollTop]));
   $("jobs").innerHTML = jobs.length ? jobs.map((job) => {
     const queue = job.queue || {};
     const took = dur(queue.started_at || job.created_at, queue.finished_at || job.finished_at);
@@ -363,19 +419,7 @@ function renderJobs(list) {
         ${job.edits ? `<br>Revision of ${esc(job.edits)}` : ""}
         ${job.error ? `<br><span class="why bad-text">${esc(String(job.error).slice(0, 180))}</span>` : ""}</div>
       ${subs}
-      ${OPEN_STATES.has(job.state) ? "" : `<details class="feedback" data-fb="${esc(job.job_id)}"${(window.cadaiFeedbackNote || {})[job.job_id] || (window.cadaiFeedbackOpen || {})[job.job_id] ? " open" : ""}>
-        <summary>Rate this drawing</summary>
-        <div class="fb-grid">
-          <label>Rating
-            <select data-fb-rating><option value="5">5 - right</option><option value="4">4</option>
-              <option value="3">3</option><option value="2">2</option><option value="1">1 - wrong</option></select></label>
-          <label>Text at least (mm)<input type="number" step="0.1" min="0.5" max="100" data-fb-text placeholder="keep"></label>
-          <label>Layer<input data-fb-layer dir="ltr" placeholder="keep"></label>
-        </div>
-        <label class="fb-note">What was wrong<input data-fb-note placeholder="optional"></label>
-        <button class="secondary" type="button" data-fb-save>Save as a rule for every later drawing</button>
-        <p class="status" data-fb-status>${esc((window.cadaiFeedbackNote || {})[job.job_id] || "")}</p>
-      </details>`}
+      ${OPEN_STATES.has(job.state) ? "" : feedbackPanel(job)}
       <div class="card-actions">
         <button class="ghost" type="button" data-edit="${esc(job.job_id)}" ${OPEN_STATES.has(job.state) ? "disabled" : ""}>Edit</button>
         <button class="ghost del" type="button" data-del="${esc(job.job_id)}">Delete</button>

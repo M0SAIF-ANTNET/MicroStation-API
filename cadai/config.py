@@ -36,7 +36,12 @@ DEFAULTS: dict[str, Any] = {
         "allowed_hosts": [],
         "local_model": {"host": "127.0.0.1", "port": 11434},
     },
-    "planner": {"default": "rule_based", "max_attempts": 2, "retrieval_results": 2, "timeout": 0},
+    # timeout 0 means a drawing run waits for the model however long it takes.
+    # structure_timeout / structure_budget bound only the model phase of a mixed
+    # request (items that state no geometry), so a parse stage cannot hang the
+    # queue for a quarter of an hour. 0 disables either limit.
+    "planner": {"default": "rule_based", "max_attempts": 2, "retrieval_results": 2, "timeout": 0,
+                "structure_timeout": 150, "structure_budget": 480},
     "database": {
         # The company database. Off until an engineer fills this in; every value
         # here is a location or the NAME of an environment variable, never a

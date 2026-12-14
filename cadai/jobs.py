@@ -62,8 +62,26 @@ def route_request(request: "JobRequest", config) -> dict:
     numbered = bool(split_items(request.prompt))
     geometry = states_geometry(request.prompt)
     decision = {"planner": planner, "numbered": numbered, "geometry": geometry,
-                "detect_numbered": True, "fallback_model": "", "hint": ""}
-    if numbered or geometry:
+                "detect_numbered": True, "fallback_model": "", "hint": "", "model_items": 0}
+    if numbered:
+        # A numbered request is not all-or-nothing any more. Items that state
+        # their own geometry are drawn from their numbers; the ones that state an
+        # intention are handed to the local model, and the card names both. A
+        # request with no model tag keeps the old, fast, named failure.
+        from .auto import drawable_ops, items_of
+        pending = [item for item in items_of(request.prompt)
+                   if not drawable_ops(item["text"], item["index"])[0]]
+        decision["model_items"] = len(pending)
+        model = (request.model or config.get("project.model") or "").strip()
+        if pending and model:
+            decision["fallback_model"] = model
+            decision["structure"] = True
+        elif pending and not model:
+            decision["hint"] = (
+                f" {len(pending)} of these numbered item(s) state no geometry, and no local model tag is set: "
+                "give each of them its own numbers, or type a model tag from `ollama list` in Draw.")
+        return decision
+    if geometry:
         return decision
     if planner in ("ollama", "openai_compatible", "openai-compatible", "local_http"):
         # A prose brief still goes through Auto even when the engineer picked a
@@ -201,6 +219,11 @@ class JobManager:
             planner.model = model
         if timeout and hasattr(planner, "timeout"):
             planner.timeout = max(5, min(1800, int(timeout)))
+        if timeout and hasattr(planner, "structure_timeout"):
+            # A deadline typed on the request covers the model phase of a mixed
+            # request too: each item gets that long, the phase three times that.
+            planner.structure_timeout = max(5, min(1800, int(timeout)))
+            planner.structure_budget = max(5, 3 * min(1800, int(timeout)))
         return planner
 
     def _backend_for(self, name: str):
@@ -336,7 +359,8 @@ class JobManager:
             "model": routed.get("model") or request.model or None,
             "route": {"numbered": routed["numbered"], "geometry": routed["geometry"],
                       "detect_numbered": routed["detect_numbered"],
-                      "fallback_model": routed["fallback_model"], "hint": routed["hint"]},
+                      "fallback_model": routed["fallback_model"], "hint": routed["hint"],
+                      "model_items": routed.get("model_items", 0)},
             "route_note": "",
             "planner_timeout": int(request.timeout) if request.timeout else None,
             "units": request.units,
@@ -493,7 +517,13 @@ class JobManager:
                     stage("plan", f"Planning with {planner_name}")
 
                 def item_progress(done: int, total: int) -> None:
-                    status["progress"] = {"percent": 5 + int(90 * done / max(1, total)),
+                    # A count can never exceed what it is counting: the card used
+                    # to read "18 of 10 items, 167%" because two counters were
+                    # added together. Clamp both, so the worst case is 95% and
+                    # done never passes total.
+                    total = max(1, int(total))
+                    done = max(0, min(int(done), total))
+                    status["progress"] = {"percent": min(95, 5 + int(90 * done / total)),
                                           "label": f"{done} of {total} items", "done": done,
                                           "total": total, "ceiling": 95}
                     self._write_status(job_dir, status)
@@ -502,6 +532,11 @@ class JobManager:
                     chosen = self._planner_for(name, model_tag, request.timeout)
                     if hasattr(chosen, "progress"):
                         chosen.progress = item_progress
+                    if hasattr(chosen, "on_stage"):
+                        # The planner says when it stops reading numbers and
+                        # starts asking a model, so the card's stage is never a
+                        # label for work that is not happening any more.
+                        chosen.on_stage = stage
                     if hasattr(chosen, "cancel_event"):
                         chosen.cancel_event = self.cancel_event(job_id)
                     return PlannerPipeline(
@@ -534,20 +569,30 @@ class JobManager:
                     fallback = str(route.get("fallback_model") or "")
                     if not fallback:
                         raise PlannerError(f"{exc}{route.get('hint') or ''}") from exc
-                    # The no-model parser has no geometry to work from. Send the
-                    # request to the local model here, say why on the card, and
-                    # keep both reasons if the model cannot draw it either.
+                    # The requirement executor cannot read part of this request.
+                    # Hand the whole request to Auto here: it draws every item
+                    # that states its own numbers without a model, and asks the
+                    # model only for the items that state an intention. Say which
+                    # is which on the card, and keep both reasons if the model
+                    # cannot draw its items either.
                     # Two lengths on purpose: the card gets one readable line, the
                     # step list keeps the parser's own reason for the failed try.
-                    note = f"no coordinates in the request, so it went to the local model {fallback}"
-                    planner_name = "ollama"
+                    pending = int(route.get("model_items") or 0)
+                    if route.get("numbered"):
+                        note = (f"{pending} numbered item(s) state no geometry, so those went to the "
+                                f"local model {fallback}; the rest are drawn from their own numbers")
+                        retry = "auto"
+                    else:
+                        note = f"no coordinates in the request, so it went to the local model {fallback}"
+                        retry = "ollama"
+                    planner_name = retry
                     status["planner"] = planner_name
                     status["model"] = fallback
                     stage("route", note)
                     status["route_note"] = note
                     self.log.event("route", f"{note} (the no-model parser said: {exc})", job_id=job_id)
                     try:
-                        job_plan = plan_with("ollama", fallback, False)
+                        job_plan = plan_with(retry, fallback, False)
                     except PlannerCancelled:
                         raise
                     except PlannerError as second:
@@ -704,6 +749,20 @@ class JobManager:
             self._write_steps(job_dir, status, requirement_rows)
             self._write_status(job_dir, status)
             self.log.event("job", f"job failed: {exc}", job_id=job_id, level="error")
+            return status
+        except Exception as exc:  # noqa: BLE001 - a job must never sit at running for ever
+            # Anything the pipeline did not name is still a failure the engineer
+            # has to see. Leaving the status at "running" holds the queue slot
+            # and tells him nothing, which is the worst of both.
+            status["state"] = "failed"
+            status["stage"] = "failed"
+            status["error"] = f"the run stopped on an unexpected error: {type(exc).__name__}: {exc}"
+            status["progress"] = {"percent": 0, "label": "failed: nothing was written",
+                                  "ceiling": 100, "verified": False}
+            status["finished_at"] = _now()
+            self._write_steps(job_dir, status, requirement_rows)
+            self._write_status(job_dir, status)
+            self.log.event("job", status["error"], job_id=job_id, level="error")
             return status
 
     def _index(self, job_id: str, job_dir: Path, request: JobRequest, spec: Spec, status: dict) -> None:

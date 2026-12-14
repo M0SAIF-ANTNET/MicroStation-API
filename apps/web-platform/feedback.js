@@ -81,6 +81,9 @@
       if (!response.ok) throw new Error(body.error || response.statusText);
       const message = "Saved. Every later drawing in this project now uses " + describe(body.saved) + ".";
       out.textContent = message;
+      // The fields are saved now; the kept draft would only put the same values
+      // back into the panel after the next rebuild.
+      if (window.cadaiFeedbackDraft) delete window.cadaiFeedbackDraft[box.dataset.fb];
       // The job list re-renders on every poll; keep the confirmation in a place
       // the next render reads, so it does not vanish a second after saving.
       window.cadaiFeedbackNote = window.cadaiFeedbackNote || {};

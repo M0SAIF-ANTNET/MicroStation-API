@@ -233,8 +233,10 @@ def ask(planner: Any, item_text: str, *, timeout: int = 0) -> dict:
         "messages": [{"role": "user", "content": INSTRUCTION + item_text}],
     }
     wait = int(timeout or getattr(planner, "timeout", 0) or 0)
-    body, failure, kind, _elapsed = planner._post(endpoint, payload, wait)
+    body, failure, kind, elapsed = planner._post(endpoint, payload, wait)
     if body is None:
+        if kind == "timeout":
+            raise StructureError(f"the local model did not finish within {wait}s (waited {elapsed:.0f}s)")
         raise StructureError(f"the model did not answer: {failure or kind}")
     try:
         reply = json.loads(body)

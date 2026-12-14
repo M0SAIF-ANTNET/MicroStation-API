@@ -37,13 +37,21 @@ def build_planner(name: str, config=None):
         from ..auto import AutoPlanner
         local = config.get("network.local_model", {}) if config is not None and hasattr(config, "get") else {}
         timeout = int(config.get("planner.timeout", 0) or 0) if config is not None and hasattr(config, "get") else 0
+        # The model phase of a mixed request has its own limits. A drawing run
+        # still has no deadline (planner.timeout stays 0); a request that only
+        # needs the model for a few items must not hold the queue for an hour.
+        structure_timeout = (int(config.get("planner.structure_timeout", 150) or 0)
+                             if config is not None and hasattr(config, "get") else 150)
+        structure_budget = (int(config.get("planner.structure_budget", 480) or 0)
+                            if config is not None and hasattr(config, "get") else 480)
 
         def planner_for(tag: str):
             from .ollama import OllamaPlanner
             return OllamaPlanner(host=local.get("host", "127.0.0.1"), port=int(local.get("port", 11434)),
                                  model=tag, timeout=timeout)
 
-        return AutoPlanner(models=_model_tags(config), model="", planner_for=planner_for)
+        return AutoPlanner(models=_model_tags(config), model="", planner_for=planner_for,
+                           structure_timeout=structure_timeout, structure_budget=structure_budget)
     if name in ("openai_compatible", "openai-compatible", "local_http"):
         from .openai_compat import OpenAICompatiblePlanner
         return OpenAICompatiblePlanner()

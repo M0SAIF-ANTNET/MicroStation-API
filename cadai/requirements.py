@@ -54,6 +54,12 @@ CONCENTRIC = re.compile(r"concentric\s+circle\s+r\s*=?\s*(\d+(?:\.\d+)?)", re.I)
 X_LIST = re.compile(r"at\s+x\s*=\s*(-?\d+(?:\.\d+)?(?:\s*(?:,|\band\b|\u060c)\s*-?\d+(?:\.\d+)?)+)", re.I)
 TEXT = re.compile(r"\btext\s+" + QUOTED.pattern + r"(?:\s+height\s*=?\s*(\d+(?:\.\d+)?))?"
                   r"\s+at\s*\(\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*\)", re.I)
+# A label does not have to say the word "text". "DWG MIX-001" height 5 at
+# (580,34) is a label with its own height and its own point, and it used to be
+# read as prose because the sentence did not start with the word. That put a
+# fixed label on the model path for no reason.
+BARE_TEXT = re.compile(QUOTED.pattern + r"(?:\s+height\s*=?\s*(\d+(?:\.\d+)?))?"
+                       r"\s+at\s*\(\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*\)", re.I)
 DIMENSION = re.compile(r"\bdimension\b[^()]*?\(\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*\)"
                        r"\s*(?:to|\u2192)\s*\(\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*\)"
                        r"(?:[^\"\u201c]*labell?ed\s*" + QUOTED.pattern + r")?", re.I)
@@ -153,6 +159,12 @@ def _parse_item(index: int, text: str, so_far: Sequence[Requirement]) -> list[Re
         return found
 
     for match in TEXT.finditer(work):
+        value, height, x, y = match.groups()
+        add("text", {"value": value, "height": float(height) if height else None,
+                     "x": float(x), "y": float(y)})
+        cut(match)
+
+    for match in BARE_TEXT.finditer(work):
         value, height, x, y = match.groups()
         add("text", {"value": value, "height": float(height) if height else None,
                      "x": float(x), "y": float(y)})

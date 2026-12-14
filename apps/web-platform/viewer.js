@@ -32,6 +32,120 @@
     return state.snap ? Math.round(value / 10) * 10 : Math.round(value * 10) / 10;
   }
 
+  function snapPoint(point) {
+    return { x: snap(point.x), y: snap(point.y) };
+  }
+
+  function mm(value) {
+    return (Math.round(value * 10) / 10).toFixed(1);
+  }
+
+  // -- point and dimension feedback while selecting --------------------
+  // The drawing is dimensioned in millimetres, so the pointer has to say what
+  // it is on: the snapped point under it, and the distance and the two offsets
+  // from the last click. Without this he is selecting blind and cannot tell
+  // whether Snap landed on the grid or on the element.
+  const readout = document.getElementById("viewer-snap");
+  const aim = { anchor: null };
+
+  function overlayGroup(cls) {
+    const layer = ensureOverlay();
+    if (!layer) return null;
+    let group = layer.querySelector("g." + cls);
+    if (!group) {
+      group = document.createElementNS(NS, "g");
+      group.setAttribute("class", cls);
+      layer.appendChild(group);
+    }
+    return group;
+  }
+
+  function line(x1, y1, x2, y2, cls) {
+    const node = document.createElementNS(NS, "line");
+    node.setAttribute("x1", x1); node.setAttribute("y1", -y1);
+    node.setAttribute("x2", x2); node.setAttribute("y2", -y2);
+    node.setAttribute("class", cls);
+    return node;
+  }
+
+  function label(x, y, text, cls) {
+    const node = document.createElementNS(NS, "text");
+    node.setAttribute("x", x);
+    node.setAttribute("y", -y);
+    node.setAttribute("class", cls);
+    node.textContent = text;
+    return node;
+  }
+
+  function drawCursor(point) {
+    const group = overlayGroup("viewer-snap-marker");
+    if (!group) return;
+    group.innerHTML = "";
+    const dot = document.createElementNS(NS, "circle");
+    dot.setAttribute("cx", point.x);
+    dot.setAttribute("cy", -point.y);
+    dot.setAttribute("r", 2.5);
+    dot.setAttribute("class", "viewer-snap-point");
+    group.appendChild(dot);
+    group.appendChild(line(point.x - 7, point.y, point.x + 7, point.y, "viewer-snap-cross"));
+    group.appendChild(line(point.x, point.y - 7, point.x, point.y + 7, "viewer-snap-cross"));
+  }
+
+  function drawBand(cursor) {
+    const group = overlayGroup("viewer-snap-band");
+    if (!group) return;
+    group.innerHTML = "";
+    if (!aim.anchor) return;
+    const a = aim.anchor;
+    group.appendChild(line(a.x, a.y, cursor.x, cursor.y, "viewer-snap-line"));
+    const distance = Math.hypot(cursor.x - a.x, cursor.y - a.y);
+    group.appendChild(label((a.x + cursor.x) / 2 + 2, (a.y + cursor.y) / 2 + 3, `${mm(distance)} mm`, "viewer-snap-text"));
+  }
+
+  function say(cursor) {
+    if (!readout) return;
+    const bits = [`snap (${mm(cursor.x)}, ${mm(cursor.y)}) mm`];
+    if (aim.anchor) {
+      const a = aim.anchor;
+      const dx = cursor.x - a.x, dy = cursor.y - a.y;
+      bits.push(`from (${mm(a.x)}, ${mm(a.y)})`);
+      bits.push(`dx ${mm(dx)} dy ${mm(dy)}`);
+      bits.push(`${mm(Math.hypot(dx, dy))} mm`);
+    } else {
+      bits.push("click a point to start measuring");
+    }
+    readout.textContent = bits.join("  ");
+    readout.hidden = false;
+  }
+
+  function keepPoint(point) {
+    // Two clicks leave a dimension on the sheet, and the second point becomes
+    // the anchor for the next one, so a run of clicks reads as a chain.
+    if (aim.anchor) {
+      const a = aim.anchor;
+      const group = overlayGroup("viewer-snap-kept");
+      if (group) {
+        group.appendChild(line(a.x, a.y, point.x, point.y, "viewer-dim-line"));
+        const distance = Math.hypot(point.x - a.x, point.y - a.y);
+        group.appendChild(label((a.x + point.x) / 2 + 2, (a.y + point.y) / 2 + 3,
+                                `${mm(distance)} mm`, "viewer-dim-text"));
+      }
+    }
+    aim.anchor = point;
+    drawCursor(point);
+    drawBand(point);
+    say(point);
+  }
+
+  function clearAim() {
+    aim.anchor = null;
+    ["viewer-snap-marker", "viewer-snap-band", "viewer-snap-kept"].forEach((cls) => {
+      const group = overlayGroup(cls);
+      if (group) group.innerHTML = "";
+    });
+    if (readout) { readout.textContent = ""; readout.hidden = true; }
+  }
+
   function ensureOverlay() {
     const svg = svgEl();
     if (!svg) return null;
@@ -175,7 +289,8 @@
   function clearMeasure() {
     state.measure = [];
     const layer = ensureOverlay();
-    if (layer) layer.innerHTML = "";
+    if (layer) layer.querySelectorAll(".viewer-measure-line, .viewer-measure-text")
+      .forEach((node) => node.remove());
     document.getElementById("viewer-measure").textContent = "";
   }
 
@@ -207,17 +322,39 @@
     state.measure = [];
   }
 
+  function shapeAt(event) {
+    // The pan handler captures the pointer on press, so the click that follows
+    // arrives with the wrapper as its target, not the element under the cursor.
+    // Ask the document what is actually at that point instead of trusting the
+    // event target, or a click on a line selects nothing.
+    const shapes = "line,circle,path,text,polyline,polygon";
+    const direct = event.target.closest && event.target.closest(shapes);
+    if (direct && inner.contains(direct) && !direct.closest(".viewer-overlay")) return direct;
+    // Everything at that point, nearest first, so a thin stroke with the snap
+    // marker over it is still the thing that gets selected.
+    const stack = document.elementsFromPoint(event.clientX, event.clientY) || [];
+    for (const node of stack) {
+      if (!node.matches || !node.matches(shapes)) continue;
+      if (!inner.contains(node) || node.closest(".viewer-overlay")) continue;
+      return node;
+    }
+    return null;
+  }
+
   wrap.addEventListener("click", (event) => {
     // Measuring works anywhere on the sheet, including the blank page between
     // elements; selecting needs an element under the pointer.
+    const point = toSheet(event);
     if (document.getElementById("viewer-measure-mode").classList.contains("on")) {
-      const point = toSheet(event);
       if (point) measureTo(point);
       return;
     }
-    if (event.target.closest(".viewer-overlay")) return;
-    const shape = event.target.closest("line,circle,path,text,polyline,polygon");
-    if (!shape || !inner.contains(shape)) return;
+    // Every click on the sheet is a point he aimed at: keep it as the anchor so
+    // the next move reads as a distance from it, and leave the dimension on the
+    // sheet so two clicks say how far apart they were.
+    if (point) keepPoint(snapPoint(point));
+    const shape = shapeAt(event);
+    if (!shape) return;
     select(shape);
   });
 
@@ -267,7 +404,32 @@
   });
   document.getElementById("viewer-clear").addEventListener("click", () => {
     clearMeasure();
+    clearAim();
     select(null);
   });
   document.getElementById("viewer-elements").addEventListener("click", () => {});
+
+  // The point under the pointer, all the time, not only while measuring: the
+  // same 10 mm grid the Snap button controls, so he can see what a click will
+  // land on before he makes it.
+  wrap.addEventListener("pointermove", (event) => {
+    if (!svgEl()) return;
+    if (wrap.classList.contains("drag")) return;
+    const point = toSheet(event);
+    if (!point) return;
+    const snapped = snapPoint(point);
+    drawCursor(snapped);
+    drawBand(snapped);
+    say(snapped);
+  });
+  wrap.addEventListener("pointerleave", () => {
+    ["viewer-snap-marker", "viewer-snap-band"].forEach((cls) => {
+      const group = overlayGroup(cls);
+      if (group) group.innerHTML = "";
+    });
+    if (readout) readout.hidden = true;
+  });
+  // A new drawing starts a new set of points.
+  const redraw = new MutationObserver(() => { aim.anchor = null; });
+  redraw.observe(inner, { childList: true });
 })();
